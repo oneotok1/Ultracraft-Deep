@@ -193,7 +193,4 @@ public final class GrindStyleRules {
 		return n;
 	}
 
-	static String lower(String s) {
-		return s.toLowerCase(Locale.ROOT);
-	}
 }

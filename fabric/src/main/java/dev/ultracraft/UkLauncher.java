@@ -67,18 +67,18 @@ final class UkLauncher {
 	}
 
 	static Optional<ProcessHandle> running() {
-		return ProcessHandle.allProcesses().filter(p -> p.info().command().map(c -> c.toLowerCase().endsWith("\\ultrakill.exe")).orElse(false)).findFirst();
+		return ProcessHandle.allProcesses().filter(p -> p.info().command().map(c -> c.toLowerCase(java.util.Locale.ROOT).endsWith("\\ultrakill.exe")).orElse(false)).findFirst();
 	}
 
 	private static void launch() {
 		if (!UltracraftConfig.launchUltrakill || System.getProperty("ultracraft.noLaunch") != null) return;
 		if (running().isPresent() || UkLink.connected) {
-			LOG.info("ULTRAKILL is already running");
+			LOG.info(UkLink.connected ? "ULTRAKILL is already running" : "ULTRAKILL is already running standalone (close it before starting Minecraft if you want Ultracraft)");
 			return;
 		}
 		String steam = steamExe();
 		if (steam == null) {
-			LOG.warn("Steam not found: start ULTRAKILL yourself (with the UltraBridge plugin)");
+			LOG.warn("Steam not found: start ULTRAKILL yourself with -ultracraft");
 			return;
 		}
 		try {

@@ -209,7 +209,7 @@ namespace UltraBridge
     public partial class Bridge
     {
         static readonly string[] TierNames = { "EASY", "MEDIUM", "HARD", "NIGHTMARE", "V1 MUST DIE" };
-        static readonly string[] TierColors = { "#7CFC00", "#FFD700", "#FF8C00", "#FF2020", "#C000FF" };
+        static readonly string[] TierColors = { "#7CFC00", "#FFD700", "#FFA500", "#FF66CC", "#D070FF" };
         // health, speed, damage on top of ULTRAKILL's own difficulty (Lenient .. ULTRAKILL MUST DIE)
         static readonly float[] TierHp = { 1f, 1.15f, 1.35f, 1.7f, 2.2f };
         static readonly float[] TierSpeed = { 1f, 1.05f, 1.1f, 1.2f, 1.3f };
@@ -220,18 +220,18 @@ namespace UltraBridge
             { "radiant", ("RADIANT", "#FFD54A") },
             { "secondwind", ("UNDYING", "#FFF2B0") },
             { "regen", ("REGENERATING", "#5CFF7A") },
-            { "enraged", ("ENRAGED", "#FF3030") },
+            { "enraged", ("ENRAGED", "#FF9E64") },
             { "escorted", ("ESCORTED", "#C8C8C8") },
             { "twin", ("TWIN", "#B070FF") },
-            { "blinker", ("BLINKING", "#8A5CFF") },
+            { "blinker", ("BLINKING", "#9D75FF") },
             { "demolisher", ("DEMOLISHER", "#C08040") },
             { "stormcaller", ("STORMCALLER", "#7FD4FF") },
-            { "eclipse", ("ECLIPSE", "#7070B0") },
-            { "volatile", ("VOLATILE", "#FF7A1A") },
+            { "eclipse", ("ECLIPSE", "#9999FF") },
+            { "volatile", ("VOLATILE", "#FF9436") },
             { "sanded", ("SANDED", "#E0C080") },
             { "glass", ("GLASS CANNON", "#BFF6FF") },
-            { "vampiric", ("VAMPIRIC", "#C00020") },
-            { "giant", ("GIANT", "#FF9090") },
+            { "vampiric", ("VAMPIRIC", "#FF77A8") },
+            { "giant", ("GIANT", "#FFA8A8") },
             { "tiny", ("TINY", "#90FF90") },
         };
 

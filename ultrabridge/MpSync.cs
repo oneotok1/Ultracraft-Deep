@@ -32,10 +32,15 @@ namespace UltraBridge
         public LineRenderer line;
         public float lineWidth;
         public float born;
+        public int followEntity;
 
         void Update()
         {
             float now = Time.time;
+            if (followEntity != 0 && Bridge.I != null && Bridge.I.TryGetEntityAudioPos(followEntity, out var followPos))
+            {
+                transform.position = followPos;
+            }
             if (line != null)
             {
                 // a beam fades in a moment, as ULTRAKILL's do
@@ -176,11 +181,13 @@ namespace UltraBridge
         {
             if (!SendingFx)
             {
+                FlushLoops(mpPeers > 0 && Net.Connected);
                 tracked.Clear();
                 pendingBeams.Clear();
                 return;
             }
             PumpLoop();
+            PollLoops(nm);
             SendV1State(nm);
             AimBosses(nm);
             for (int i = pendingBeams.Count - 1; i >= 0; i--)
@@ -260,9 +267,89 @@ namespace UltraBridge
         int soundsThisSecond;
         float soundSecond;
 
+        sealed class LoopTrack
+        {
+            public int id;
+            public string clip;
+            public bool ours;
+            public float pitch;
+            public float vol;
+            public float nextKeep;
+        }
+
+        readonly Dictionary<AudioSource, LoopTrack> activeLoops = new Dictionary<AudioSource, LoopTrack>();
+        readonly List<AudioSource> loopsGone = new List<AudioSource>();
+        readonly Dictionary<long, UcRemoteFx> remoteLoops = new Dictionary<long, UcRemoteFx>();
+
+        internal bool TryGetEntityAudioPos(int entityId, out Vector3 pos)
+        {
+            if (proxies.TryGetValue(entityId, out var p) && p != null)
+            {
+                pos = p.center != null ? p.center.position : p.transform.position + Vector3.up * (1.2f * K);
+                return true;
+            }
+            pos = Vector3.zero;
+            return false;
+        }
+
+        void FlushLoops(bool notify)
+        {
+            if (activeLoops.Count == 0) return;
+            if (notify)
+            {
+                var sb = new StringBuilder();
+                foreach (var kv in activeLoops) sb.Append(kv.Value.id).Append(',');
+                if (sb.Length > 0) SendMp("FX AS " + sb);
+            }
+            activeLoops.Clear();
+        }
+
+        internal void ClearRemoteLoops()
+        {
+            activeLoops.Clear();
+            foreach (var fx in remoteLoops.Values) if (fx != null) Destroy(fx.gameObject);
+            remoteLoops.Clear();
+        }
+
+        void PollLoops(NewMovement nm)
+        {
+            if (activeLoops.Count == 0) return;
+            loopsGone.Clear();
+            StringBuilder stopped = null;
+            float now = Time.unscaledTime;
+            foreach (var kv in activeLoops)
+            {
+                var src = kv.Key;
+                var lt = kv.Value;
+                if (src == null || !src.enabled || !src.gameObject.activeInHierarchy || !src.loop || (!src.isPlaying && !src.IsPaused()))
+                {
+                    loopsGone.Add(src);
+                    if (stopped == null) stopped = new StringBuilder();
+                    stopped.Append(lt.id).Append(',');
+                    continue;
+                }
+                var clip = src.clip;
+                if (clip == null) continue;
+                float pitch = src.GetPitch();
+                float vol = src.volume;
+                if (clip.name != lt.clip || Mathf.Abs(pitch - lt.pitch) > 0.02f || Mathf.Abs(vol - lt.vol) > 0.05f || now >= lt.nextKeep)
+                {
+                    lt.clip = clip.name;
+                    lt.pitch = pitch;
+                    lt.vol = vol;
+                    lt.nextKeep = now + 4f;
+                    var at = lt.ours && nm != null ? nm.transform.position : src.transform.position;
+                    var m = UkToMc(at);
+                    SendMp("FX AL " + lt.id + " " + clip.name.Replace(' ', '_') + " " + Mc3(m) + " " + S(vol) + " " + S(pitch) + " " + (lt.ours ? 1 : 0));
+                }
+            }
+            foreach (var src in loopsGone) activeLoops.Remove(src);
+            if (stopped != null && stopped.Length > 0) SendMp("FX AS " + stopped);
+        }
+
         /// <summary>One of ULTRAKILL's sounds played (its AudioSource Play/PlayOneShot): V1's or one of our enemies'
         /// goes to the others (the ones flying things and blasts make come with their copies already).</summary>
-        public void FxSound(AudioSource src, AudioClip clip, float volume)
+        public void FxSound(AudioSource src, AudioClip clip, float volume, bool oneShot = false)
         {
             if (!SendingFx || src == null) return;
             if (clip == null) clip = src.clip;
@@ -275,15 +362,31 @@ namespace UltraBridge
                 if (eid == null || IsPuppet(eid) || eid.GetComponent<McProxy>() != null || eid.GetComponentInParent<McProxy>() != null) return;
             }
             float now = Time.unscaledTime;
+            float pitch = src.GetPitch();
+            var at = ours ? nm.transform.position : src.transform.position;
+            var m = UkToMc(at);
+            if (!oneShot && src.loop)
+            {
+                if (!activeLoops.TryGetValue(src, out var lt))
+                {
+                    lt = new LoopTrack { id = nextFxId++ };
+                    activeLoops[src] = lt;
+                }
+                lt.clip = clip.name;
+                lt.ours = ours;
+                lt.pitch = pitch;
+                lt.vol = src.volume * volume;
+                lt.nextKeep = now + 4f;
+                SendMp("FX AL " + lt.id + " " + clip.name.Replace(' ', '_') + " " + Mc3(m) + " " + S(lt.vol) + " " + S(pitch) + " " + (ours ? 1 : 0));
+                return;
+            }
             if (clip.name == lastSoundClip && now - lastSoundAt < 0.03f) return;
             if (now > soundSecond) { soundSecond = now + 1f; soundsThisSecond = 0; }
             if (++soundsThisSecond > 40) return;
             lastSoundClip = clip.name;
             lastSoundAt = now;
             // V1's own sounds are flat (it's the player); for the others they come from where V1 stands
-            var at = ours ? nm.transform.position : src.transform.position;
-            var m = UkToMc(at);
-            SendMp("FX A " + clip.name.Replace(' ', '_') + " " + Mc3(m) + " " + S(src.volume * volume) + " " + S(src.pitch));
+            SendMp("FX A " + clip.name.Replace(' ', '_') + " " + Mc3(m) + " " + S(src.volume * volume) + " " + S(pitch));
         }
 
         readonly Dictionary<string, AudioClip> clips = new Dictionary<string, AudioClip>();
@@ -301,21 +404,25 @@ namespace UltraBridge
             return c;
         }
 
+        void EnsureSfxGroup()
+        {
+            if (sfxGroup != null) return;
+            var gc = MonoSingleton<GunControl>.Instance;
+            if (gc != null) foreach (var au in gc.GetComponentsInChildren<AudioSource>(true)) if (au.outputAudioMixerGroup != null) { sfxGroup = au.outputAudioMixerGroup; break; }
+        }
+
         /// <summary>Another player's sound, where it was made, through ULTRAKILL's sound-effects mix (its volume setting).</summary>
         void PlayRemoteSound(string clipName, Vector3 at, float volume, float pitch)
         {
             var clip = Clip(clipName);
             if (clip == null) return;
-            if (sfxGroup == null)
-            {
-                var gc = MonoSingleton<GunControl>.Instance;
-                if (gc != null) foreach (var au in gc.GetComponentsInChildren<AudioSource>(true)) if (au.outputAudioMixerGroup != null) { sfxGroup = au.outputAudioMixerGroup; break; }
-            }
+            EnsureSfxGroup();
             var go = new GameObject("uc remote sound");
             go.transform.position = at;
             go.AddComponent<UcRemoteFx>().dieAt = Time.time + clip.length / Mathf.Max(0.1f, Mathf.Abs(pitch)) + 0.2f;
             var src = go.AddComponent<AudioSource>();
             src.clip = clip;
+            src.loop = false;
             src.volume = Mathf.Clamp01(volume);
             src.pitch = pitch == 0f ? 1f : pitch;
             src.spatialBlend = 1f;
@@ -325,6 +432,47 @@ namespace UltraBridge
             src.dopplerLevel = 0f;
             if (sfxGroup != null) src.outputAudioMixerGroup = sfxGroup;
             src.Play();
+        }
+
+        void PlayOrUpdateRemoteLoop(long key, int senderEntity, string clipName, Vector3 at, float volume, float pitch, bool followSender)
+        {
+            var clip = Clip(clipName);
+            if (clip == null) return;
+            EnsureSfxGroup();
+            AudioSource src = null;
+            if (!remoteLoops.TryGetValue(key, out var fx) || fx == null)
+            {
+                var go = new GameObject("uc remote loop");
+                go.transform.position = at;
+                fx = go.AddComponent<UcRemoteFx>();
+                src = go.AddComponent<AudioSource>();
+                src.loop = true;
+                src.spatialBlend = 1f;
+                src.rolloffMode = AudioRolloffMode.Linear;
+                src.minDistance = 4f * K;
+                src.maxDistance = 64f * K;
+                src.dopplerLevel = 0f;
+                if (sfxGroup != null) src.outputAudioMixerGroup = sfxGroup;
+                remoteLoops[key] = fx;
+            }
+            else
+            {
+                src = fx.GetComponent<AudioSource>();
+            }
+            fx.followEntity = followSender ? senderEntity : 0;
+            if (fx.followEntity != 0 && TryGetEntityAudioPos(fx.followEntity, out var followPos)) fx.transform.position = followPos;
+            else fx.transform.position = at;
+            fx.dieAt = Time.time + 8f;
+            if (src != null)
+            {
+                src.volume = Mathf.Clamp01(volume);
+                src.pitch = pitch == 0f ? 1f : pitch;
+                if (src.clip != clip || !src.isPlaying)
+                {
+                    src.clip = clip;
+                    src.Play();
+                }
+            }
         }
 
         // ------------------------------------------------------------ bosses with friends
@@ -372,6 +520,11 @@ namespace UltraBridge
                 nextThreatDecay = now + 1f;
                 foreach (var t in threat.Values)
                     foreach (var k in new List<int>(t.Keys)) t[k] *= 0.85f;
+                // an enemy that left takes its grudge with it (the table is by EnemyIdentifier's instance id, not by
+                // the puppet's id, so it cannot be pruned by the ukEnemies key)
+                var live = new HashSet<int>();
+                foreach (var e in ukEnemies.Values) if (e != null) live.Add(e.GetInstanceID());
+                foreach (var k in new List<int>(threat.Keys)) if (!live.Contains(k)) threat.Remove(k);
             }
             bool usUp = nm != null && !nm.dead && !downed && !SteveView;
             var mates = new List<McProxy>();
@@ -429,7 +582,7 @@ namespace UltraBridge
                 AimAt(eid, aim.who);
             }
             if (aims.Count > ukEnemies.Count * 2 + 8)
-                foreach (var k in new List<int>(aims.Keys)) if (!ukEnemies.ContainsKey(k)) { aims.Remove(k); threat.Remove(k); }
+                foreach (var k in new List<int>(aims.Keys)) if (!ukEnemies.ContainsKey(k)) aims.Remove(k);
         }
 
         /// <summary>Point an enemy at V1 (0) or a teammate's V1 body, and keep it there: ULTRAKILL itself puts an enemy back
@@ -651,6 +804,30 @@ namespace UltraBridge
                         PlayRemoteSound(a[2].Replace('_', ' '), McToUk(new Vector3(F(a[3]), F(a[4]), F(a[5]))), F(a[6]), F(a[7]));
                         break;
                     }
+                    case "AL":
+                    {
+                        // AL id clip x y z volume pitch ours
+                        if (a.Length < 9) break;
+                        PlayOrUpdateRemoteLoop(
+                            who | uint.Parse(a[2]),
+                            int.Parse(a[0]),
+                            a[3].Replace('_', ' '),
+                            McToUk(new Vector3(F(a[4]), F(a[5]), F(a[6]))),
+                            F(a[7]),
+                            F(a[8]),
+                            a.Length > 9 && a[9] == "1");
+                        break;
+                    }
+                    case "AS":
+                    {
+                        foreach (var id in a[2].Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            long key = who | uint.Parse(id);
+                            if (remoteLoops.TryGetValue(key, out var fx) && fx != null) Destroy(fx.gameObject);
+                            remoteLoops.Remove(key);
+                        }
+                        break;
+                    }
                     case "E":
                     {
                         var prefab = Prefab(a[2].Replace('_', ' '));
@@ -668,6 +845,12 @@ namespace UltraBridge
                 var dead = new List<long>();
                 foreach (var kv in remoteFx) if (kv.Value == null) dead.Add(kv.Key);
                 foreach (var k in dead) remoteFx.Remove(k);
+            }
+            if (remoteLoops.Count > 128)
+            {
+                var dead = new List<long>();
+                foreach (var kv in remoteLoops) if (kv.Value == null) dead.Add(kv.Key);
+                foreach (var k in dead) remoteLoops.Remove(k);
             }
         }
 
@@ -906,9 +1089,9 @@ namespace UltraBridge
             catch (Exception e) { Plugin.Log.LogWarning("mp fx sounds: " + e.Message); }
         }
 
-        static void Played(AudioSource __0) => Bridge.I?.FxSound(__0, null, 1f);
-        static void OneShot(AudioSource __0, AudioClip __1) => Bridge.I?.FxSound(__0, __1, 1f);
-        static void OneShotVol(AudioSource __0, AudioClip __1, float __2) => Bridge.I?.FxSound(__0, __1, __2);
+        static void Played(AudioSource __0) => Bridge.I?.FxSound(__0, null, 1f, false);
+        static void OneShot(AudioSource __0, AudioClip __1) => Bridge.I?.FxSound(__0, __1, 1f, true);
+        static void OneShotVol(AudioSource __0, AudioClip __1, float __2) => Bridge.I?.FxSound(__0, __1, __2, true);
 
         static void Patch(Harmony h, Type t, HarmonyMethod post)
         {

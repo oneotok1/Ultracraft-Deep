@@ -249,25 +249,32 @@ namespace UltraBridge
             // own enemies never reach that code at all
             Ward(ref damage);
             if (damage <= 0) return;
+            // Steve's absorption hearts pay first, as they do in Minecraft: the pool covers what it can and only what
+            // is left over reaches V1's health.
+            if (AbsorbMc > 0 && UkMax > 0 && McMax > 0)
+            {
+                int back = Mathf.Min(damage, Mathf.Max(0, Mathf.CeilToInt(AbsorbHp)));
+                if (back > 0)
+                {
+                    // the pool pays in Steve's health points (Minecraft's own units, which is what the server keeps);
+                    // the rounding is there because both of them count in whole points and a hit is rarely a whole
+                    // one of ours
+                    Spend(Mathf.RoundToInt((AbsorbHp - back) * McMax / UkMax));
+                    damage -= back;
+                }
+            }
+            if (damage <= 0) return;
             // A Totem of Undying: the blow that would have been the last one is warded off instead. Minecraft's own
             // death protection runs entirely on the other side, where the item lives - the count only arrives here
             // (TOTEM n) so this track can tell the blow is survivable; the item itself is spent back there (TOTEMUSE)
-            // through that same protection, sound, effects and all. It comes after the armour for the same reason
-            // Minecraft checks it last: only what is left over is the blow.
+            // through that same protection, sound, effects and all. It comes after the armour and after the absorption
+            // for the same reason Minecraft checks it last: only what is left over is the blow.
             if (Totems > 0 && !NoTotem && damage >= nm.hp)
             {
                 Totems--;
                 damage = 0;
                 Net.Send("TOTEMUSE");
-                return;
             }
-            if (AbsorbMc <= 0 || UkMax <= 0 || McMax <= 0) return;
-            int back = Mathf.Min(damage, Mathf.Max(0, Mathf.CeilToInt(AbsorbHp)));
-            if (back <= 0) return;
-            // the pool pays in Steve's health points (Minecraft's own units, which is what the server keeps); the
-            // rounding is there because both of them count in whole points and a hit is rarely a whole one of ours
-            Spend(Mathf.RoundToInt((AbsorbHp - back) * McMax / UkMax));
-            damage -= back;
         }
 
         /// <summary>
@@ -289,7 +296,11 @@ namespace UltraBridge
             {
                 // CombatRules.getDamageAfterAbsorb: i = 2 + toughness/4, j = clamp(armour - damage/i, armour*0.2, 20)
                 float keep = 2f + ArmourToughness / 4f;
-                float points = Mathf.Clamp(ArmourPoints - damage / keep, ArmourPoints * 0.2f, 20f);
+                // the formula is Minecraft's, so the blow it drives the points down with has to be in Minecraft's
+                // health points too: a hit of 30 in ULTRAKILL is 6 there, and feeding the 30 straight in drove 20
+                // points of armour down to 5 (a fifth of the blow stopped instead of two thirds)
+                float mcHit = UkMax > 0 ? damage * (float)McMax / UkMax : damage;
+                float points = Mathf.Clamp(ArmourPoints - mcHit / keep, ArmourPoints * 0.2f, 20f);
                 float cut = points / 25f;
                 damage = Mathf.Max(1, Mathf.RoundToInt(damage * (1f - cut)));
             }
@@ -320,6 +331,9 @@ namespace UltraBridge
             // refill only the hearts the server actually granted: blood puts spent ones back, it never adds new
             // ones, so the cap stays what the item gave (a golden apple's 80, say) instead of growing with every heal
             int room = Mathf.Max(0, grantedMc - AbsorbMc);
+            // nothing was granted that is not already filled: the spend would hand the server the number it already
+            // has, every time a heal went past the bar
+            if (room <= 0) return;
             Spend(AbsorbMc + Mathf.Min(room, Mathf.Max(1, Mathf.RoundToInt(over * (float)McMax / UkMax))));
         }
 
@@ -386,6 +400,10 @@ namespace UltraBridge
             [HarmonyPrefix]
             static void Prefix(NewMovement __instance, ref int damage, bool invincible, bool ignoreInvincibility)
             {
+                // Steve's view: the blow is Steve's, and SteveTakesHits has already handed it to Minecraft as SHURT.
+                // This class's prefixes all run (HarmonyX does not stop at a prefix that returned false), so without
+                // this the same blow would also be paid out of V1's pool and even his totems.
+                if (Bridge.SteveView) return;
                 // GetHurt's own early outs, so that a hit nothing was going to come of costs the pool nothing either
                 if (__instance.dead || __instance.levelOver || damage <= 0) return;
                 // creative (or watching): ULTRAKILL's enemies can still swing at him, but nothing of theirs lands

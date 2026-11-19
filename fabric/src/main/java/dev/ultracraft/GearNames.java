@@ -1,11 +1,12 @@
 package dev.ultracraft;
 
 import java.util.Map;
+import net.minecraft.network.chat.Component;
 
-/** ULTRAKILL's names for its gear codes (what the shop sells: GEARADD). */
+/** ULTRAKILL's names for its gear codes (what the shop sells: GEARADD). Note: rev1 is Sharpshooter, rev2 is Marksman. */
 final class GearNames {
 	private static final Map<String, String> NAMES = Map.ofEntries(
-		Map.entry("rev0", "Piercer Revolver"), Map.entry("rev1", "Marksman Revolver"), Map.entry("rev2", "Sharpshooter Revolver"),
+		Map.entry("rev0", "Piercer Revolver"), Map.entry("rev1", "Sharpshooter Revolver"), Map.entry("rev2", "Marksman Revolver"),
 		Map.entry("revalt", "Slab Revolver (alternate)"),
 		Map.entry("sho0", "Core Eject Shotgun"), Map.entry("sho1", "Pump Charge Shotgun"), Map.entry("sho2", "Sawed-On Shotgun"),
 		Map.entry("shoalt", "Jackhammer (alternate shotgun)"),
@@ -21,5 +22,9 @@ final class GearNames {
 
 	static String of(String gear) {
 		return NAMES.getOrDefault(gear, gear);
+	}
+
+	static Component text(String gear) {
+		return Component.translatable(of(gear));
 	}
 }

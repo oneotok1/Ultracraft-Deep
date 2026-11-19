@@ -227,7 +227,9 @@ namespace UltraBridge
     [HarmonyPatch(typeof(NewMovement), nameof(NewMovement.GetHurt))]
     static class ArmIronclad
     {
-        [HarmonyPriority(Priority.Low)]
+        // a step above Vitals' pool (Priority.Low) on purpose: Harmony orders equal priorities by patch index, and the
+        // pool must see what the armour left, not the other way round - Minecraft takes armour off before absorption
+        [HarmonyPriority(Priority.Low + 1)]
         static void Prefix(ref int damage)
         {
             if (!Bridge.AllWeapons || damage <= 1) return;

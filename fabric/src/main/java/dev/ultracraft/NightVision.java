@@ -40,6 +40,9 @@ public final class NightVision {
 			GIVEN.remove(id);
 			return;
 		}
+		// the effect can outlive the record (a reset on the way out, a save that kept the effect): without this the
+		// trip would hand them night vision for good, since only a recorded one is ever taken away
+		if (on != null && !GIVEN.contains(id) && ours(on)) GIVEN.add(id);
 		if (on != null) return;
 		sp.addEffect(new MobEffectInstance(MobEffects.NIGHT_VISION, MobEffectInstance.INFINITE_DURATION, 0, false, false, false));
 		GIVEN.add(id);
@@ -56,6 +59,7 @@ public final class NightVision {
 	}
 
 	static void reset(ServerPlayer sp) {
-		GIVEN.remove(sp.getUUID());
+		// leaving for good: the effect goes with the record, or it would be there on the next visit
+		if (GIVEN.remove(sp.getUUID())) sp.removeEffect(MobEffects.NIGHT_VISION);
 	}
 }

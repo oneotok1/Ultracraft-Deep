@@ -109,7 +109,7 @@ namespace UltraBridge
             {
                 case "rev.power": case "sho.power": case "nai.power": case "rai.power": case "rock.power":
                     return "对敌人、生物与方块造成更高伤害（全变体）。";
-                case "arm0.power": return "反弹/蓝拳伤害更高、挖掘更深。";
+                case "arm0.power": return "反弹/蓝拳伤害更高、挖掘更深，部分来源的伤害也随之提高。";
                 case "arm1.power": return "爆破(红)拳伤害更高、挖掘更深。";
                 case "arm2.power": return "勾爪造成更高伤害。";
                 case "rev.rate": return "射击间隔更短，Piercer 充能更快。";

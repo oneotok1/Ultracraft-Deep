@@ -70,6 +70,13 @@ namespace UltraBridge
                 oilSent[kv.Key] = amount;
                 Net.Send("OILED " + kv.Key + " " + amount);
             }
+            // a mob that left (killed, despawned, another scene) keeps its entry otherwise, for the session
+            if (oilSent.Count > 0)
+            {
+                List<int> stale = null;
+                foreach (var kv in oilSent) if (!proxies.ContainsKey(kv.Key)) (stale ??= new List<int>()).Add(kv.Key);
+                if (stale != null) foreach (var id in stale) oilSent.Remove(id);
+            }
         }
 
         /// <summary>Gasoline on the ground: ULTRAKILL folds it into its picture the way it does blood, so over Minecraft's
@@ -193,9 +200,18 @@ namespace UltraBridge
     [HarmonyPatch(typeof(HookArm), "FixedUpdate")]
     static class WhipMobs
     {
+        struct HookFrameState
+        {
+            public Quaternion rot;
+            public bool rodeRocket;
+        }
+
         static readonly AccessTools.FieldRef<HookArm, EnemyIdentifier> CaughtEid = AccessTools.FieldRefAccess<HookArm, EnemyIdentifier>("caughtEid");
         static readonly AccessTools.FieldRef<HookArm, bool> LightTarget = AccessTools.FieldRefAccess<HookArm, bool>("lightTarget");
         static readonly AccessTools.FieldRef<HookArm, Rigidbody> EnemyRigidbody = AccessTools.FieldRefAccess<HookArm, Rigidbody>("enemyRigidbody");
+        static readonly AccessTools.FieldRef<HookArm, Grenade> CaughtGrenade = AccessTools.FieldRefAccess<HookArm, Grenade>("caughtGrenade");
+        static readonly AccessTools.FieldRef<HookArm, List<Rigidbody>> CaughtObjects = AccessTools.FieldRefAccess<HookArm, List<Rigidbody>>("caughtObjects");
+        static readonly AccessTools.FieldRef<HookArm, bool> Returning = AccessTools.FieldRefAccess<HookArm, bool>("returning");
 
         /// <summary>True for the closed generic <c>Component.GetComponent&lt;Rigidbody&gt;()</c> call. The method reference in IL is
         /// the constructed instantiation, so it is matched by its parts rather than against a cached MethodInfo.</summary>
@@ -255,12 +271,26 @@ namespace UltraBridge
             return Vector3.Distance(cam, p.center.position) - half;
         }
 
-        static void Prefix(HookArm __instance, out Quaternion __state)
+        static void Prefix(HookArm __instance, out HookFrameState __state)
         {
-            __state = Quaternion.identity;
-            var p = Caught(__instance);
+            var cg = CaughtGrenade(__instance);
+            __state = new HookFrameState
+            {
+                rot = Quaternion.identity,
+                rodeRocket = cg != null && cg.playerRiding
+            };
+            var eid = CaughtEid(__instance);
+            // another player's enemy is moved by its owner's game (its puppet body here is kinematic): V1 reels himself
+            // in to it the way ULTRAKILL reels V1 in to a heavy enemy, instead of pulling a frozen body forever
+            if (eid != null && eid.GetComponentInParent<UkPuppet>() != null)
+            {
+                if (__instance.state == HookState.Caught || __instance.state == HookState.Pulling)
+                    LightTarget(__instance) = false;
+                return;
+            }
+            var p = eid != null ? eid.GetComponent<McProxy>() : null;
             if (p == null || p.type == "v1") return;
-            __state = p.transform.rotation;
+            __state.rot = p.transform.rotation;
             if (__instance.state != HookState.Caught && __instance.state != HookState.Pulling) return;
             if (Bridge.HeavyMob(p)) return;
             // light: what the pull moves is the mob (its stand-in's body; Minecraft does the actual moving). The stand-in
@@ -269,14 +299,21 @@ namespace UltraBridge
             if (EnemyRigidbody(__instance) == null) EnemyRigidbody(__instance) = p.rb;
         }
 
-        static void Postfix(HookArm __instance, Quaternion __state)
+        static void Postfix(HookArm __instance, HookFrameState __state)
         {
+            // mounting a hooked rocket clears caughtGrenade at the start of HookArm.FixedUpdate without cancelling the
+            // throw: cancel immediately so the empty hook line and loop sound retract at once instead of trailing behind
+            if (__state.rodeRocket && CaughtGrenade(__instance) == null && CaughtEid(__instance) == null
+                && CaughtObjects(__instance).Count == 0 && (__instance.state != HookState.Ready || Returning(__instance)))
+            {
+                __instance.Cancel();
+            }
             var p = Caught(__instance);
             // left as ULTRAKILL has it: the reel belongs to Pulling, which the player enters by letting the hook key
             // go. While the key is held the state is Caught and vanilla is in charge of what it holds.
             bool pull = p != null && p.type != "v1" && __instance.state == HookState.Pulling && LightTarget(__instance);
             // the pull turns what it holds to face V1; the stand-in keeps the mob's own way of standing
-            if (p != null && p.type != "v1") p.transform.rotation = __state;
+            if (p != null && p.type != "v1") p.transform.rotation = __state.rot;
             if (!pull)
             {
                 if (pulling != null)

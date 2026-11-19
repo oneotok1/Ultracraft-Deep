@@ -57,10 +57,6 @@ final class EnemyCulling {
 		}
 	}
 
-	static void reset() {
-		sent = "";
-	}
-
 	/** Any of its middle, top, feet and sides visible from the eye. */
 	private static boolean seen(ClientLevel level, LocalPlayer p, Vec3 eye, Vec3 c, double w, double h) {
 		Vec3 to = c.subtract(eye);

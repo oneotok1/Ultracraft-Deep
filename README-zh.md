@@ -167,9 +167,9 @@ Boss 协同战：Boss 将主动围猎周遭所有 V1，优先锁定并猛攻输�
 
 Ultracraft 最初由 **Claude**（Anthropic AI）通过 Claude Code 辅助编写：Fabric 模组代码、ULTRAKILL 插件、测试用例与指南均由 Claude 撰写，由人工指挥、实机体验并测试。
 
-继承自 1.0.12 版本以来的所有后续新版本迭代，均由 **DeepSeek**（v4.1-flash/1017）完成。
+继承自 1.0.12 版本以来的所有后续新版本迭代，由 **DeepSeek**（v4.1-flash/1017），**Gemini 4**完成。
 
-中文汉化（本指南、发布说明与游戏内文本）由 **Gemini-3.8 Flash** 翻译+个人校正完成。
+中文汉化（本指南、发布说明与游戏内文本）由 **Gemini-3.8 Flash** 初译+个人校正完成。
 
 ## 源码构建
 

@@ -3,6 +3,23 @@
 Every released version of Ultracraft, newest first. Each heading links to that
 release on GitHub; the current download lives on the [latest release](https://github.com/oneotok1/Ultracraft-Deep/releases/latest).
 
+## [1.1.5](https://github.com/oneotok1/Ultracraft-Deep/releases/tag/v1.1.5) — 2026-11-29
+
+- **Bridge stays inactive when ULTRAKILL is launched standalone.** Starting ULTRAKILL directly outside Minecraft no longer loads UltraBridge patches or modifies the base game; launching through Minecraft works as before.
+- **Control sync and dedicated punch keys.** The ULTRAKILL Controls screen gains a *Sync from ULTRAKILL* button at the top to pull and save your ULTRAKILL bindings in one step, tidies up the page layout, and adds dedicated *Punch: Feedbacker (Blue)* and *Punch: Knuckleblaster (Red)* bindings.
+- **Knuckleblaster parry folded into the melee setting.** *V1's Red Explosions Hit as Melee* is renamed to *Some Attacks Count as Feedbacker* (on by default); turning it off also stops Knuckleblaster punches from triggering parries.
+- **Sneak interaction fix.** V1's sneak key now behaves as Minecraft sneak for placing blocks on containers and Shift+right-click mod interactions while keeping dismount working when riding;
+- **Armour, absorption and totem calculation fixes.**
+- **Action bar lift positioned as a share of the screen.** It is now 25% up from the bottom.
+- **Minecraft weapon damage scaling adapted.** Damage from Minecraft weapons against ULTRAKILL's enemies now rises and falls with Feedbacker Power.
+- **Terminal tips.** The terminal gains tips for more of its features; more will follow.
+- **Falling through the world while chunks catch up.** When a teleport's destination chunk is not ready, the bridge now holds V1 at the landing point with its velocity zeroed and releases it once the chunk arrives, giving up after five seconds.
+- **Fixed missing movement animations and broken Whiplash pulls on teammate enemy puppets in multiplayer.**
+- **Fixed remote looping sounds that never stopped.**
+- **Fixed falling into the void on return from the Cyber Grind or boss arenas before chunks arrive.**
+- **Fixed Virtue beams and V2 coins dealing 10x damage to teammates and Minecraft mobs.**
+- **Assorted state cleanup and stability fixes.**
+
 ## [1.1.4](https://github.com/oneotok1/Ultracraft-Deep/releases/tag/v1.1.4) — 2026-11-15
 
 - **A General upgrade category.** The upgrade page gains a ninth category, General, with one entry for now and more to come.

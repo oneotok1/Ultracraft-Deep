@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace UltraBridge
 {
-    /// <summary>The terminal's tips of the day, in Chinese: our own 13 plus ULTRAKILL's 38.</summary>
+    /// <summary>The terminal's tips of the day, in Chinese: our own 14 plus ULTRAKILL's 38.</summary>
     static class TipTextsZh
     {
         internal static readonly string[] Minecraft =
@@ -21,6 +21,7 @@ namespace UltraBridge
             "<color=#FF4343>电子血宫</color>就在这儿，围绕这台终端机或进入电子血宫战斗。\n\nV1 战死或离开时，挑战结束。",
             "你的<color=#FF4343>翅膀</color>似乎增强了？可以携带更多武器了。\n\n当然，这不影响设置的装备顺序。",
             "现在你有条件慢下来了\n\n按 <color=#FF4343>Left Alt</color> 潜行，搭方块可方便了。",
+            "你当然可以在Minecraft的世界使用这边的武器去与ULTRAKILL的敌人战斗。\n\n不过，还得看<color=#FF4343>你自己的拳头</color>打他们有多疼。",
         };
 
         internal static readonly Dictionary<string, string> Levels = new Dictionary<string, string>

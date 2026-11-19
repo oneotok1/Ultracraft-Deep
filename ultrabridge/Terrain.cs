@@ -109,6 +109,14 @@ namespace UltraBridge
                 catch (System.Exception e) { Plugin.Log.LogDebug("unstick " + eid.name + ": " + e.Message); }
             }
             if (gone != null) foreach (var id in gone) enemyProgress.Remove(id);
+            // an enemy that left the puppet table altogether is not in ukEnemies at all, so the branch above never
+            // sees it: sweep the table so a killed or despawned enemy's stride does not stay for the session
+            if (enemyProgress.Count > 0)
+            {
+                List<int> stale = null;
+                foreach (var kv in enemyProgress) if (!ukEnemies.ContainsKey(kv.Key)) (stale ?? (stale = new List<int>())).Add(kv.Key);
+                if (stale != null) foreach (var id in stale) enemyProgress.Remove(id);
+            }
         }
 
         void Watch(EnemyIdentifier eid, Stride pr, NewMovement nm, bool boss)

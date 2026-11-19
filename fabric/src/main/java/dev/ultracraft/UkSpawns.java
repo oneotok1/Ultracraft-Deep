@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -104,14 +105,26 @@ final class UkSpawns {
 	private static final Map<String, Integer> END_ISLAND = table("Virtue", 10, "Drone", 8, "Idol", 3, "Power", 2);
 	private static final Map<String, Integer> END_OUTER = table("Virtue", 8, "Drone", 6, "Power", 4, "Providence", 3, "Idol", 2, "MirrorReaper", 2);
 
-	/** Enemies this ULTRAKILL doesn't have (it said so: NOSPAWN). */
-	private static final Set<String> MISSING = new HashSet<>();
+	/** Enemies each player's ULTRAKILL doesn't have (they said so: NOSPAWN). Per player: one person's build missing an
+	 * enemy must not keep it out of everyone else's spawns. */
+	private static final Map<UUID, Set<String>> MISSING = new HashMap<>();
 
 	private UkSpawns() {}
 
-	/** NOSPAWN type: V1's ULTRAKILL can't make one of these. */
-	static void missing(String type) {
-		if (MISSING.add(type)) org.slf4j.LoggerFactory.getLogger("ultracraft").info("ULTRAKILL can't spawn {}: left out of the spawns", type);
+	/** NOSPAWN type: this player's ULTRAKILL can't make one of these. */
+	static void missing(ServerPlayer sp, String type) {
+		if (MISSING.computeIfAbsent(sp.getUUID(), k -> new HashSet<>()).add(type))
+			org.slf4j.LoggerFactory.getLogger("ultracraft").info("ULTRAKILL can't spawn {}: left out of {}'s spawns", type, sp.getName().getString());
+	}
+
+	/** The player left: their build's gaps go with them. */
+	static void left(ServerPlayer sp) {
+		MISSING.remove(sp.getUUID());
+	}
+
+	/** The world closed. */
+	static void reset() {
+		MISSING.clear();
 	}
 
 	/** Every couple of seconds while V1 is active. */
@@ -140,7 +153,7 @@ final class UkSpawns {
 			int z = (int) Math.floor(sp.getZ() + Math.sin(angle) * dist);
 			BlockPos ground = findGround(level, x, (int) Math.floor(sp.getY()) + 8, z);
 			if (ground == null) continue;
-			String type = pick(level, ground, random);
+			String type = pick(sp, level, ground, random);
 			if (type == null) continue;
 			Kind kind = KINDS.get(type);
 			BlockPos feet = ground.above();
@@ -172,7 +185,7 @@ final class UkSpawns {
 	}
 
 	/** Which enemy for this spot: its dimension's and biome's table. */
-	private static String pick(ServerLevel level, BlockPos pos, RandomSource random) {
+	private static String pick(ServerPlayer sp, ServerLevel level, BlockPos pos, RandomSource random) {
 		Holder<Biome> biome = level.getBiome(pos);
 		Map<String, Integer> table;
 		if (level.dimension() == Level.NETHER) {
@@ -223,20 +236,21 @@ final class UkSpawns {
 			}
 		}
 		int total = 0;
-		for (var e : table.entrySet()) if (allowed(e.getKey())) total += e.getValue();
+		for (var e : table.entrySet()) if (allowed(sp, e.getKey())) total += e.getValue();
 		if (total <= 0) return null;
 		int r = random.nextInt(total);
 		for (var e : table.entrySet()) {
-			if (!allowed(e.getKey())) continue;
+			if (!allowed(sp, e.getKey())) continue;
 			r -= e.getValue();
 			if (r < 0) return e.getKey();
 		}
 		return null;
 	}
 
-	/** Whether this table entry may be drawn: ULTRAKILL has it and the enemy spawn filter lets it through. */
-	private static boolean allowed(String type) {
-		return !MISSING.contains(type) && KINDS.containsKey(type) && !banned(type);
+	/** Whether this table entry may be drawn: this player's ULTRAKILL has it and the enemy spawn filter lets it through. */
+	private static boolean allowed(ServerPlayer sp, String type) {
+		Set<String> missing = MISSING.get(sp.getUUID());
+		return (missing == null || !missing.contains(type)) && KINDS.containsKey(type) && !banned(type);
 	}
 
 	private static void favour(Map<String, Integer> table, String... types) {

@@ -250,7 +250,10 @@ final class GrindArenas {
 	/** Where each column stood when the wave's slide began, and how far through that slide the grid is. */
 	private static final int[][] from = new int[SIZE][SIZE];
 	private static int slideTicks, slideTotal;
-	private static boolean built, moving;
+	// built is written by the server thread when the grid goes in and read (to decide whether the pattern list may be
+	// replaced) from the thread that takes ULTRAKILL's message: volatile so the read cannot see a stale false
+	private static volatile boolean built;
+	private static boolean moving;
 	private static ServerLevel gridLevel;
 	private static Def look = ARENAS.get(0);
 	private static Block accent = CYBER.accent;
@@ -596,7 +599,7 @@ final class GrindArenas {
 		if (!built || gridLevel == null || !inGrid(x, z)) return p;
 		double surface = Y;
 		BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
-		for (int y = Mth.floor(Y) + MAX_H / 2 + 2; y > Mth.floor(Y) - 2; y--) {
+		for (int y = Mth.floor(Y) + MAX_H / 2 + 2; y >= BASE; y--) {
 			BlockState state = gridLevel.getBlockState(m.set(x, y, z));
 			if (state.isAir()) continue;
 			VoxelShape shape = state.getCollisionShape(gridLevel, m);
@@ -604,7 +607,7 @@ final class GrindArenas {
 			surface = y + shape.max(Direction.Axis.Y);
 			break;
 		}
-		return new Vec3(p.x, Math.max(surface, Y), p.z);
+		return new Vec3(p.x, surface, p.z);
 	}
 
 	/** The run left the grid: nothing moves any more. */
@@ -612,11 +615,6 @@ final class GrindArenas {
 		moving = false;
 		built = false;
 		gridLevel = null;
-	}
-
-	/** Kept for older callers: in the grid enemies are put on its tiles (enemySpot), so anywhere passes. */
-	static boolean standable(Built b, int x, int z, int groundY) {
-		return true;
 	}
 
 	/** The temporary shop goes when the run leaves its arena. */

@@ -106,7 +106,7 @@ final class CyberGrind {
 	 * whoever comes back after a wipe) lands inside the Grind, not at the bottom of the fall. */
 	static Vec3 markerSpot(ServerPlayer sp) {
 		if (!running || !arenaMode || arena == null || sp.level().dimension() != GrindArenas.DIMENSION) return null;
-		return arena.spawn();
+		return GrindArenas.standing(arena.spawn());
 	}
 
 	/** The runner died alone, went back to Steve, or left the arenas: someone else carries the run on, or it ends. */
@@ -146,7 +146,9 @@ final class CyberGrind {
 		runner = next.getUUID();
 		// the wave starts over from theirs: its parts come again from the first
 		if (countdown < 0) wave = Math.max(0, wave - 1);
-		part = 0;
+		// part = parts: the countdown goes to startWave (a whole wave from its first part, with its budget worked
+		// out for this runner), not to spawnPart, which would bring a part of the old runner's split wave instead
+		part = 1;
 		parts = 1;
 		left = 0;
 		countdown = 100;
@@ -283,6 +285,10 @@ final class CyberGrind {
 		nextArenaDue = false;
 		bossWave = false;
 		arena = null;
+		// the split-wave state goes with the run: a countdown or a part left over would start the next run mid-wave
+		part = 1;
+		parts = 1;
+		countdown = -1;
 		padsSent = false;
 		GrindArenas.stopped();
 		party.clear();
@@ -365,6 +371,11 @@ final class CyberGrind {
 	 */
 	static boolean startArenas(ServerPlayer sp, int index, int fromWave) {
 		if (running || !UcNet.isV1(sp)) return false;
+		// the same refusal the shop gives: a boss on its way would fight the run's own waves
+		if (UkBosses.busy()) {
+			sp.displayClientMessage(Component.translatable("Not now: a boss is coming for you."), true);
+			return false;
+		}
 		server = sp.level().getServer();
 		if (GrindArenas.level(server) == null) return false;
 		runner = sp.getUUID();
@@ -646,9 +657,6 @@ final class CyberGrind {
 				m.setY(y);
 				if (!level.getBlockState(m).isFaceSturdy(level, m, Direction.UP)) continue;
 				BlockPos feet = m.above();
-				// in the Grind's arenas, only on the floor itself (an enemy put on a wall, pillar, platform or raised
-				// square can't get down to V1), with room round it for the big ones
-				if (arenaMode && arena != null && !GrindArenas.standable(arena, x, z, y)) break;
 				double room = arenaMode ? 1.0 : 0.0;
 				if (level.noCollision(new AABB(feet.getX() + 0.1 - room, feet.getY(), feet.getZ() + 0.1 - room, feet.getX() + 0.9 + room, feet.getY() + 3.0, feet.getZ() + 0.9 + room))
 					&& level.getFluidState(feet).isEmpty()) {
@@ -831,7 +839,10 @@ final class CyberGrind {
 	/** The run is over: V1 died, left, became Steve, or pressed Leave. */
 	static void stop(ServerPlayer sp, String why) {
 		if (!running) return;
-		ServerPlayer owner = sp != null ? sp : runnerPlayer();
+		// the runner owns the run's record and its clean-up, whoever asked for it: a teammate pressing Leave must not
+		// take the wave's enemies and the boss away from the runner's game
+		ServerPlayer owner = runnerPlayer();
+		if (owner == null) owner = sp;
 		running = false;
 		if (bossWave && UkBosses.busy() && owner != null) UkBosses.stop(owner, "the Cyber Grind is over");
 		bossWave = false;
@@ -880,7 +891,6 @@ final class CyberGrind {
 		ServerLevel level = GrindArenas.level(server);
 		if (arena != null && arena.shop() != null) GrindArenas.removeShop(level, arena.shop(), arena.shopFacing());
 		arena = null;
-		GrindArenas.stopped();
 		for (Map.Entry<UUID, Return> e : party.entrySet()) {
 			ServerPlayer o = server.getPlayerList().getPlayer(e.getKey());
 			if (o != null) {
@@ -894,6 +904,7 @@ final class CyberGrind {
 			o.teleportTo(back, r.at().x, r.at().y, r.at().z, Set.of(), r.yaw(), r.pitch(), true);
 			o.fallDistance = 0;
 		}
+		GrindArenas.stopped();
 		party.clear();
 	}
 

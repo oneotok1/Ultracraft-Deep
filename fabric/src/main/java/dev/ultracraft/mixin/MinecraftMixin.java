@@ -30,6 +30,9 @@ public abstract class MinecraftMixin {
 			ci.cancel();
 			return;
 		}
+		if (((Minecraft) (Object) this).player instanceof dev.ultracraft.SneakInput si) {
+			si.ultracraft$syncSneak(true);
+		}
 		ultracraft$off(options.keySwapOffhand);
 		// at a shop's screen the clicks are the shop's (no mining or placing through it)
 		if (Ultracraft.shopTouch) {
@@ -47,7 +50,8 @@ public abstract class MinecraftMixin {
 			java.util.Set<String> taken = dev.ultracraft.UcKeybindsScreen.reboundKeys();
 			if (!taken.isEmpty()) {
 				for (KeyMapping k : options.keyMappings) {
-					if (taken.contains(k.saveString()) && !dev.ultracraft.Ultracraft.isOwnKey(k)) ultracraft$off(k);
+					if (taken.contains(k.saveString()) && !dev.ultracraft.Ultracraft.isOwnKey(k)
+						&& !(dev.ultracraft.Movement.carried && k == options.keyShift)) ultracraft$off(k);
 				}
 			}
 		}

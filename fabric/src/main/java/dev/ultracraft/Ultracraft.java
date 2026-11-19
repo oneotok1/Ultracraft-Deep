@@ -101,7 +101,6 @@ public final class Ultracraft implements ClientModInitializer {
 	private static BlockPos lastExport;
 	private static int tick;
 	private static int lastW, lastH;
-	public static double mouseDx, mouseDy;
 	private static double lastCursorX, lastCursorY;
 	private static boolean haveCursor;
 	/** Whether the last line handed to ULTRAKILL carried a live input state (see sendInput). */
@@ -119,6 +118,16 @@ public final class Ultracraft implements ClientModInitializer {
 	/** How the key that swaps V1's guns for Minecraft hands is bound now, e.g. "V". */
 	public static String handsKeyName() {
 		return keyName(handsKey, "V");
+	}
+
+	/** Whether Ultracraft's sneak key is currently held in-game (while not carried by a mount/elytra/bed). */
+	public static boolean sneakHeld() {
+		Minecraft mc = Minecraft.getInstance();
+		return active && !Movement.carried && mc.screen == null && !uiMode && sneakKey != null && sneakKey.isDown();
+	}
+
+	static boolean waitingForChunk() {
+		return chunkWait;
 	}
 
 	/** A key's bound name, or the default when it is unbound or there is no mapping yet (server side). */
@@ -184,6 +193,8 @@ public final class Ultracraft implements ClientModInitializer {
 	private static String lastBlocks;
 	private static boolean playingSent;
 	private static long lastBlocksAt;
+	private static boolean chunkWait;
+	private static long chunkWaitAt;
 	/** How old a pose may be before it counts as "ULTRAKILL is not sending anything right now" (a scene change). */
 	private static final long STALE_POSE_NS = 500_000_000L;
 	/** A frame slower than this is a stall, not a frame: the handover freeze only lifts after a run of frames
@@ -273,7 +284,9 @@ public final class Ultracraft implements ClientModInitializer {
 				return;
 			}
 			ctx.pose().pushMatrix();
-			ctx.pose().translate(0f, ACTION_BAR_LIFT);
+			// vanilla draws the action bar 68 pixels up from the bottom; the share is where it should sit from the
+			// bottom instead, so the move is the difference between the two rather than the share itself
+			ctx.pose().translate(0f, ACTION_BAR_VANILLA_GAP - ctx.guiHeight() * ACTION_BAR_HEIGHT);
 			old.render(ctx, t);
 			ctx.pose().popMatrix();
 		});
@@ -288,8 +301,13 @@ public final class Ultracraft implements ClientModInitializer {
 		if (hands) setHands(mc, false);
 	}
 
-	/** How far up Minecraft's action bar moves while V1 is out, so it clears ULTRAKILL's own message line (GUI pixels, negative is up). */
-	private static final float ACTION_BAR_LIFT = -30f;
+	/** Where Minecraft's action bar sits while V1 is out, as a share of the screen's height measured up from the bottom:
+	 * ULTRAKILL's own HUD is one layer stretched over the whole screen, so its message line moves with the window and a
+	 * fixed pixel offset only clears it at one size. Vanilla puts the action bar 68 pixels up from the bottom. */
+	private static final float ACTION_BAR_HEIGHT = 0.25f;
+
+	/** Vanilla's own distance from the bottom of the screen to the action bar's text, in GUI pixels. */
+	private static final float ACTION_BAR_VANILLA_GAP = 68f;
 
 	private static boolean hungry() {
 		LocalPlayer p = Minecraft.getInstance().player;
@@ -485,8 +503,6 @@ public final class Ultracraft implements ClientModInitializer {
 		lastCursorX = cx[0];
 		lastCursorY = cy[0];
 		haveCursor = look;
-		mouseDx = 0;
-		mouseDy = 0;
 		if (ingame && ui) {
 			// a menu is open: point at it (window coordinates scaled to the size ULTRAKILL renders at)
 			double sx = win.getScreenWidth() > 0 ? (double) w / win.getScreenWidth() : 1.0;
@@ -643,6 +659,8 @@ public final class Ultracraft implements ClientModInitializer {
 			freezePushed = false;
 			worldFrozen = false;
 			originSent = false;
+			chunkWait = false;
+			UcKeybindsScreen.resetSneak();
 			lastBlocks = null;
 			lastExport = null;
 			// and nothing of its P, gear or upgrades goes on to the next world
@@ -661,7 +679,11 @@ public final class Ultracraft implements ClientModInitializer {
 			if (active) begin(mc);
 			if (UkLink.connected) UcNet.toServer("PROGRESS");
 		}
-		if (p == null || mc.level == null) return;
+		if (p == null || mc.level == null) {
+			// what was said before this point (a pause, a world reset) still has to go out
+			UkLink.flush();
+			return;
+		}
 		safely("blood", () -> BloodStains.tick(mc.level));
 		safely("oil", () -> OilDrips.tick(mc));
 		if (autoPending && UltracraftConfig.autoV1 && UkLink.ready && !active && mc.screen == null) {
@@ -687,8 +709,27 @@ public final class Ultracraft implements ClientModInitializer {
 			steveTick(mc, p);
 			return;
 		}
-		if (!active || !UkLink.connected) return;
+		if (!active || !UkLink.connected) {
+			// a command answered here (VIEW, ZOOM, the Steve switch) used to wait for the next tick that got past
+			// this line: flush before standing down
+			UkLink.flush();
+			return;
+		}
 		tick++;
+		if (chunkWait) {
+			boolean arrived = mc.level.getChunkSource().hasChunk(p.getBlockX() >> 4, p.getBlockZ() >> 4);
+			if (arrived || System.currentTimeMillis() - chunkWaitAt > 5000) {
+				chunkWait = false;
+				lastBlocks = null;
+				lastExport = null;
+				if (arrived) safely("blocks", () -> exportBlocks(mc.level, p.blockPosition()));
+				UkLink.send(String.format(Locale.ROOT, "TP %.3f %.3f %.3f %.2f %.2f 0", p.getX(), p.getY() + 0.05, p.getZ(), p.getYRot(), p.getXRot()));
+				Movement.holdUntilThere(p.position());
+				// the chunk is here: the hold that kept V1 over unloaded ground may let go. Only when it really
+				// arrived - on the timeout there is nothing to vouch for, and the hold runs out on its own
+				if (arrived) UkLink.send("CHUNKOK");
+			}
+		}
 		UkLink.Pose pose = UkLink.pose;
 		// A pose older than this belongs to a ULTRAKILL that has stopped talking (a scene change, a level load,
 		// its window closing): following it would drag the player to wherever V1 last stood while the server
@@ -718,7 +759,7 @@ public final class Ultracraft implements ClientModInitializer {
 		}
 		BlockPos bp = p.blockPosition();
 		if (lastExport == null || !lastExport.closerThan(bp, 2) || tick % 10 == 0) {
-			exportBlocks(mc.level, bp);
+			safely("blocks", () -> exportBlocks(mc.level, bp));
 			safely("fluids", () -> Fluids.export(mc.level, bp));
 			lastExport = bp;
 		}
@@ -734,9 +775,9 @@ public final class Ultracraft implements ClientModInitializer {
 			}
 		}
 		safely("steve", () -> SteveMode.tick(mc, p));
-		exportEntities(mc, p);
-		exportProjectiles(mc, p);
-		WorldMesh.tick(mc.level, bp);
+		safely("entities", () -> exportEntities(mc, p));
+		safely("projectiles", () -> exportProjectiles(mc, p));
+		safely("mesh", () -> WorldMesh.tick(mc.level, bp));
 		safely("culling", () -> EnemyCulling.tick(mc, p));
 		if (UkLink.dead && !wasDead) {
 			// V1 died in ULTRAKILL: die in Minecraft too (respawn goes through Minecraft); a Cyber Grind run ends there
@@ -754,16 +795,16 @@ public final class Ultracraft implements ClientModInitializer {
 		UkLink.send(String.format(java.util.Locale.ROOT, "STEVEPOS %.3f %.3f %.3f", p.getX(), p.getY(), p.getZ()));
 		BlockPos bp = p.blockPosition();
 		if (lastExport == null || !lastExport.closerThan(bp, 2) || tick % 10 == 0) {
-			exportBlocks(mc.level, bp);
+			safely("blocks", () -> exportBlocks(mc.level, bp));
 			safely("fluids", () -> Fluids.export(mc.level, bp));
 			lastExport = bp;
 		}
 		if (tick % 2 == 0) safely("light", () -> Lighting.export(mc, p));
 		if (tick % 10 == 0) safely("weather", () -> Weather.export(mc));
 		if (tick % 20 == 0) safely("shops", () -> ShopExport.export(mc.level, bp));
-		exportEntities(mc, p);
-		exportProjectiles(mc, p);
-		WorldMesh.tick(mc.level, bp);
+		safely("entities", () -> exportEntities(mc, p));
+		safely("projectiles", () -> exportProjectiles(mc, p));
+		safely("mesh", () -> WorldMesh.tick(mc.level, bp));
 		safely("culling", () -> EnemyCulling.tick(mc, p));
 		// everything this tick said goes out together: one write for the tick instead of one per line
 		UkLink.flush();
@@ -798,7 +839,12 @@ public final class Ultracraft implements ClientModInitializer {
 	private static void end(Minecraft mc) {
 		setUiMode(mc, false);
 		setFrozen(mc, false);
+		chunkWait = false;
+		UcKeybindsScreen.resetSneak();
 		SteveMode.reset();
+		if (mc.player != null && mc.gameMode != null) {
+			mc.gameMode.getPlayerMode().updatePlayerAbilities(mc.player.getAbilities());
+		}
 		// sendInput stops the moment V1 is off, so ULTRAKILL keeps whatever buttons and keys were held on the last
 		// frame it heard about: come back with the fire button down and V1 shoots on its own until the game restarts.
 		// An empty IN is that last frame, with nothing held.
@@ -939,6 +985,10 @@ public final class Ultracraft implements ClientModInitializer {
 		// must not advance here or the freeze is never pushed
 		MinecraftServer server = mc.getSingleplayerServer();
 		if (server == null) return;
+		// a hitstop or a load is this player's moment: on a shared world (a LAN host with anyone else on it) the tick
+		// is everyone's, and stopping it for one person's parry would stop the other players' game too. Not pushed,
+		// so it is asked again next tick: once they are alone again, the freeze works as it always did.
+		if (on && server.getPlayerList().getPlayerCount() > 1) return;
 		freezePushed = on;
 		server.execute(() -> server.tickRateManager().setFrozen(on));
 	}
@@ -987,12 +1037,18 @@ public final class Ultracraft implements ClientModInitializer {
 			ShopExport.reset();
 		}
 		if (!originSent) {
-			UkLink.send(String.format(Locale.ROOT, "ORIGIN %.3f %.3f %.3f", p.getX(), p.getY(), p.getZ()) + (rebase ? " keep" : ""));
+			// "keep" carries ULTRAKILL's enemies and bosses along by shifting them, which is only meaningful while the
+			// Minecraft coordinates mean the same place: on a dimension change they would keep the old world's
+			// coordinates, and those can be in mid-air here (a fight starting with everything falling out of the sky)
+			boolean sameDim = originDim != null && originDim == p.level().dimension();
+			UkLink.send(String.format(Locale.ROOT, "ORIGIN %.3f %.3f %.3f", p.getX(), p.getY(), p.getZ()) + (rebase && sameDim ? " keep" : ""));
 			originSent = true;
 			originAt = p.position();
 			originDim = p.level().dimension();
 		}
-		exportBlocks(p.level() instanceof ClientLevel cl ? cl : null, p.blockPosition());
+		ClientLevel cl = p.level() instanceof ClientLevel l ? l : null;
+		boolean chunkReady = cl != null && cl.getChunkSource().hasChunk(p.getBlockX() >> 4, p.getBlockZ() >> 4);
+		if (chunkReady) exportBlocks(cl, p.blockPosition());
 		// Only a world's first handover is slow: ULTRAKILL loads the scene behind it, and Minecraft holding its
 		// world until the answer ("LANDED") is what hides that stall. Every later teleport - a respawn, another
 		// dimension, out of the Cyber Grind - is quick, and freezing for it reads as a stutter of its own
@@ -1004,11 +1060,18 @@ public final class Ultracraft implements ClientModInitializer {
 		boolean hold = !handoffUsed && UkLink.ready && active;
 		if (hold) {
 			handoffUsed = true;
+			chunkWait = false;
 			setHandoffFrozen(Minecraft.getInstance(), true);
+		} else if (!chunkReady && UkLink.ready && active) {
+			// client chunk at the destination has not arrived yet (dimension return over LAN/Essential): hold V1
+			// in place without freezing the client until the chunk packet arrives
+			chunkWait = true;
+			chunkWaitAt = System.currentTimeMillis();
+		} else {
+			chunkWait = false;
 		}
-		// the hold is what the freeze waits on, and only the first handover gets one: every other teleport (/tp, a
-		// respawn, another dimension) must land V1 where Minecraft put it and leave it free to move at once
-		UkLink.send(String.format(Locale.ROOT, "TP %.3f %.3f %.3f %.2f %.2f %d", p.getX(), p.getY() + 0.05, p.getZ(), p.getYRot(), p.getXRot(), hold ? 1 : 0));
+		int holdMode = hold ? 1 : (chunkWait ? 2 : 0);
+		UkLink.send(String.format(Locale.ROOT, "TP %.3f %.3f %.3f %.2f %.2f %d", p.getX(), p.getY() + 0.05, p.getZ(), p.getYRot(), p.getXRot(), holdMode));
 	}
 
 	private static void handle(Minecraft mc, String msg) {
@@ -1038,10 +1101,15 @@ public final class Ultracraft implements ClientModInitializer {
 			Weather.reset();
 			// it has no level of ours loaded either: the next takeover will be slow again, and worth holding for
 			handoffUsed = false;
+			chunkWait = false;
+			UcKeybindsScreen.resetSneak();
 			UcNet.toServer("PROGRESS");
 			UcCheats.sendServer();
 		} else if (msg.equals("DISCONNECTED")) {
 			active = false;
+			// Steve's view of ULTRAKILL's scene is over: left on, later entity renders (fire) and the other players'
+			// V1 bodies would keep taking the Steve path in a ULTRAKILL that is gone
+			steveView = false;
 			autoPending = true;
 			end(mc);
 		} else if (msg.startsWith("FREEZE ")) {
@@ -1091,6 +1159,8 @@ public final class Ultracraft implements ClientModInitializer {
 			BloodStains.clear();
 		} else if (msg.startsWith("STAINSIZE ")) {
 			BloodStains.setSize(Float.parseFloat(msg.substring(10).trim()));
+		} else if (msg.startsWith("BINDKEYS ")) {
+			UcKeybindsScreen.reported(msg.substring(9));
 		} else if (msg.startsWith("UKPREFS ")) {
 			// UKPREFS key=type:value;...: ULTRAKILL's own settings, for the settings screen
 			UcSettingsScreen.reported(msg.substring(8));
@@ -1169,11 +1239,15 @@ public final class Ultracraft implements ClientModInitializer {
 	/** One decimal, written as x.y so a whole number still reads as one. */
 	private static StringBuilder f1(StringBuilder sb, double v) {
 		long n = Math.round(v * 10.0);
-		return sb.append(n / 10).append('.').append(Math.abs(n % 10));
+		// -0.1 rounds to -1: written as n/10 the sign was lost (Java's integer division truncates toward zero)
+		if (n < 0) sb.append('-');
+		long a = Math.abs(n);
+		return sb.append(a / 10).append('.').append(a % 10);
 	}
 
 	/** Any block of this column could be solid: asked of the section palettes, which cost nothing next to the blocks. */
 	private static boolean columnHasSolids(ClientLevel level, int x, int z, int yLow, int yHigh) {
+		if (!level.getChunkSource().hasChunk(x >> 4, z >> 4)) return false;
 		net.minecraft.world.level.chunk.LevelChunkSection[] secs = level.getChunk(x >> 4, z >> 4).getSections();
 		int s0 = Math.max(0, level.getSectionIndex(yLow));
 		int s1 = Math.min(secs.length - 1, level.getSectionIndex(yHigh));
@@ -1193,7 +1267,7 @@ public final class Ultracraft implements ClientModInitializer {
 	 * in it can hold a solid block, which leaves only the columns that really have something to read.
 	 */
 	private static void exportBlocks(ClientLevel level, BlockPos c) {
-		if (level == null) return;
+		if (level == null || !level.getChunkSource().hasChunk(c.getX() >> 4, c.getZ() >> 4)) return;
 		StringBuilder sb = new StringBuilder(64 * 1024);
 		sb.append("BLOCKS ");
 		BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();

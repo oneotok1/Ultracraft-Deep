@@ -232,7 +232,7 @@ public final class UcSettingsScreen extends OptionsSubScreen {
 			bool("V1 Breaks Blocks", "V1's guns, punches, slams and blasts break blocks.", UltracraftConfig.playerBlockDamage, v -> UltracraftConfig.playerBlockDamage = v),
 			bool("Enemies Break Blocks", "ULTRAKILL's enemies' shots, beams, blasts and fire break blocks.", UltracraftConfig.enemyBlockDamage,
 				v -> UltracraftConfig.enemyBlockDamage = v),
-			bool("V1's Red Explosions Hit as Melee", "V1's red explosions count as feedbacker (Previous version behavior)", UltracraftConfig.nukesHitAsMelee, v -> UltracraftConfig.nukesHitAsMelee = v),
+			bool("Some Attacks Count as Feedbacker", "When on, V1's blasts (red explosions) and the Knuckleblaster's punch count as a Feedbacker hit (previous version behaviour).", UltracraftConfig.nukesHitAsMelee, v -> UltracraftConfig.nukesHitAsMelee = v),
 			bool("Blasts Put Fire Out", "V1's explosions extinguish flames: fires within blast radius are put out, and craters are no longer ignited (e.g. mini nuke fire). Works even with block damage disabled.",
 				UltracraftConfig.blastFireOut, v -> UltracraftConfig.blastFireOut = v),
 			bool("Knockback Fall Damage", "Minecraft mobs flung by V1's slam shockwave, explosions or punches take fall damage when they hit the ground. Off: ULTRAKILL's own rule, nothing hurts them until they land.",

@@ -52,12 +52,21 @@ public final class Movement {
 			Vec3 v = p.getDeltaMovement();
 			UkLink.send(String.format(Locale.ROOT, "UNDRIVE %.4f %.4f %.4f", v.x, v.y, v.z));
 		}
+		if (Ultracraft.waitingForChunk()) {
+			tpAt = System.currentTimeMillis();
+			return false;
+		}
 		if (tpTarget != null) {
 			boolean there = pose != null && new Vec3(pose.fx, pose.fy, pose.fz).distanceToSqr(tpTarget) < 4.0;
 			if (there || System.currentTimeMillis() - tpAt > 1000) tpTarget = null;
 			else return false;
 		}
 		return true;
+	}
+
+	static void holdUntilThere(Vec3 at) {
+		tpTarget = at;
+		tpAt = System.currentTimeMillis();
 	}
 
 	/** Every frame: where Minecraft draws the carried player, so V1 (and the camera) glide smoothly between ticks. */

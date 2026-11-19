@@ -20,6 +20,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class EntityTouchMixin {
 	@Inject(method = "playerTouch", at = @At("HEAD"), cancellable = true)
 	private void ultracraft$noTouchWhileReeled(Player player, CallbackInfo ci) {
-		if ((Object) this instanceof LivingEntity living && ServerOps.isWhipped(living)) ci.cancel();
+		if ((Object) this instanceof LivingEntity living && !living.level().isClientSide() && ServerOps.isWhipped(living)) ci.cancel();
 	}
 }

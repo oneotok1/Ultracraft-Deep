@@ -285,11 +285,12 @@ final class UkBosses {
 		difficulty = difficultyFor(UkProgress.get(sp));
 		rollMods(sp);
 		spot = at;
-		arrive(sp, false);
+		// the layer goes in with the arrival's own THEME: a second one in the same tick raced the first, and the
+		// arena's own song is the one that must win
+		arrive(sp, false, layer);
 		// (after arrive: it ends any earlier fight's arena)
 		arenaLayer = layer;
 		arenaWin = onBeaten;
-		UcNet.send(sp, "C:THEME boss:" + boss.key + " arena:" + layer);
 		return true;
 	}
 
@@ -449,6 +450,11 @@ final class UkBosses {
 	 * arena of the world's).
 	 */
 	private static void arrive(ServerPlayer sp, boolean canArena) {
+		arrive(sp, canArena, null);
+	}
+
+	/** layerOverride: the arena's layer when the caller already knows it (an arena boss comes with its own song). */
+	private static void arrive(ServerPlayer sp, boolean canArena, String layerOverride) {
 		ServerLevel level = sp.level();
 		Vec3 at = standable(level, spot) ? spot : findSpot(sp);
 		if (at == null) at = spot;
@@ -471,8 +477,10 @@ final class UkBosses {
 		bossAt = at;
 		themeFor = sp;
 		if (arenaDelay == 0) spawn(sp);
-		// its own song, where ULTRAKILL has one (the player's Boss Themes setting decides)
-		UcNet.send(sp, "C:THEME boss:" + boss.key + (arenaTheme != null ? " arena:" + arenaTheme : ""));
+		// its own song, where ULTRAKILL has one (the player's Boss Themes setting decides), with the arena's layer when
+		// there is one so the theme follows the arena's music
+		String themeArena = layerOverride != null ? layerOverride : arenaTheme;
+		UcNet.send(sp, "C:THEME boss:" + boss.key + (themeArena != null ? " arena:" + themeArena : ""));
 		// ECLIPSE: night falls for the fight
 		if (has("eclipse") && level.dimensionType().hasSkyLight()) {
 			eclipseLevel = level;

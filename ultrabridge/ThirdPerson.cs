@@ -25,22 +25,33 @@ namespace UltraBridge
             if (view == ViewMode) return;
             ViewMode = view;
             // the first-person guns and arms (ULTRAKILL's AlwaysOnTop layer, drawn by the HUD camera) go in third person
-            var pp = levelPrepared ? MonoSingleton<PostProcessV2_Handler>.Instance : null;
-            if (pp != null && pp.hudCam != null)
-            {
-                if (view != 0)
-                {
-                    if (hudMaskBefore < 0) hudMaskBefore = pp.hudCam.cullingMask;
-                    pp.hudCam.cullingMask = hudMaskBefore & ~(1 << 13);
-                }
-                else if (hudMaskBefore >= 0)
-                {
-                    pp.hudCam.cullingMask = hudMaskBefore;
-                    hudMaskBefore = -1;
-                }
-            }
+            ApplyHudMask();
             if (view == 0 && selfBody != null) selfBody.SetActive(false);
             Plugin.Log.LogInfo("view " + view);
+        }
+
+        void ApplyHudMask()
+        {
+            var pp = levelPrepared ? MonoSingleton<PostProcessV2_Handler>.Instance : null;
+            if (pp == null || pp.hudCam == null) return;
+            if (ViewMode != 0)
+            {
+                if (hudMaskBefore < 0) hudMaskBefore = pp.hudCam.cullingMask;
+                pp.hudCam.cullingMask = hudMaskBefore & ~(1 << 13);
+            }
+            else if (hudMaskBefore >= 0)
+            {
+                pp.hudCam.cullingMask = hudMaskBefore;
+                hudMaskBefore = -1;
+            }
+        }
+
+        /// <summary>A new scene or a reconnect replaced the camera: the mask belongs to the new one, so third person has
+        /// to be put on it again instead of waiting for the view to change.</summary>
+        void ReapplyView()
+        {
+            hudMaskBefore = -1;
+            ApplyHudMask();
         }
 
         /// <summary>V1's own body where V1 is, seen in third person: the platformer V1 of 4-S, as for other players.</summary>

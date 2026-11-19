@@ -85,18 +85,18 @@ final class V1ArmMesh {
 		long stamp = Files.getLastModifiedTime(bin).toMillis();
 		if (loaded && stamp == loadedStamp) return;
 		String[] t = Files.readString(txt).trim().split("\\s+");
-		fov = Float.parseFloat(t[0]);
-		hx = Float.parseFloat(t[1]);
-		hy = Float.parseFloat(t[2]);
-		hz = Float.parseFloat(t[3]);
+		float nfov = Float.parseFloat(t[0]);
+		float nhx = Float.parseFloat(t[1]);
+		float nhy = Float.parseFloat(t[2]);
+		float nhz = Float.parseFloat(t[3]);
 		ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(bin)).order(ByteOrder.LITTLE_ENDIAN);
 		int parts = b.getInt();
 		// an older ULTRAKILL wrote only the part count here; a re-skin's glow maps came with this marker
 		boolean glowMaps = b.remaining() >= 4 && b.getInt(b.position()) == ARM_MAGIC;
 		if (glowMaps) b.getInt();
-		List<Part> list = new ArrayList<>();
-		var textures = Minecraft.getInstance().getTextureManager();
-		Map<String, Identifier> merged = new HashMap<>();
+		// parsed into locals first: a mesh that turns out broken half way must not leave half of itself in the static
+		// fields the renderer reads, with the rest from the arm that was already loaded
+		List<Raw> raw = new ArrayList<>();
 		for (int k = 0; k < parts; k++) {
 			int nv = b.getInt(), ni = b.getInt(), tex = b.getInt(), glow = glowMaps ? b.getInt() : -1;
 			float[] p = new float[nv * 3], n = new float[nv * 3], uv = new float[nv * 2];
@@ -105,29 +105,58 @@ final class V1ArmMesh {
 			for (int i = 0; i < n.length; i++) n[i] = b.getFloat();
 			for (int i = 0; i < uv.length; i++) uv[i] = b.getFloat();
 			for (int i = 0; i < ni; i++) ix[i] = b.getInt();
-			Identifier id = merged.get(tex + "/" + glow);
-			if (id == null) {
-				id = Identifier.fromNamespaceAndPath("ultracraft", "dynamic/v1_arm_" + merged.size());
-				NativeImage img = merge(png(cfg, "ultracraft_arm_" + tex + ".png"), glow >= 0 ? png(cfg, "ultracraft_arm_glow_" + glow + ".png") : null);
-				if (img != null) textures.register(id, new DynamicTexture(() -> "ultracraft V1 arm", img));
-				merged.put(tex + "/" + glow, id);
-			}
-			list.add(new Part(p, n, uv, ix, id));
+			raw.add(new Raw(p, n, uv, ix, tex, glow));
+		}
+		if (raw.isEmpty()) {
+			org.slf4j.LoggerFactory.getLogger("ultracraft").warn("V1 arm skipped: no parts - keeping the arm already loaded");
+			return;
 		}
 		// its longest side
 		float[] lo = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE}, hi = {-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
-		for (Part part : list) for (int i = 0; i < part.pos.length; i++) { lo[i % 3] = Math.min(lo[i % 3], part.pos[i]); hi[i % 3] = Math.max(hi[i % 3], part.pos[i]); }
-		extent = Math.max(hi[0] - lo[0], Math.max(hi[1] - lo[1], hi[2] - lo[2]));
+		for (Raw r : raw) for (int i = 0; i < r.pos.length; i++) { lo[i % 3] = Math.min(lo[i % 3], r.pos[i]); hi[i % 3] = Math.max(hi[i % 3], r.pos[i]); }
+		float nextent = Math.max(hi[0] - lo[0], Math.max(hi[1] - lo[1], hi[2] - lo[2]));
 		// a mesh whose vertices all landed in one spot carries no size to scale by: keep the arm already loaded
-		if (list.isEmpty() || extent < 0.01f) {
-			org.slf4j.LoggerFactory.getLogger("ultracraft").warn("V1 arm skipped: {} parts, extent {} - keeping the arm already loaded", list.size(), extent);
+		if (nextent < 0.01f) {
+			org.slf4j.LoggerFactory.getLogger("ultracraft").warn("V1 arm skipped: {} parts, extent {} - keeping the arm already loaded", raw.size(), nextent);
 			return;
 		}
+		// everything checked: the textures, then the fields in one go
+		var textures = Minecraft.getInstance().getTextureManager();
+		Map<String, Identifier> merged = new HashMap<>();
+		List<Part> list = new ArrayList<>(raw.size());
+		for (Raw r : raw) {
+			Identifier id = merged.get(r.tex + "/" + r.glow);
+			if (id == null) {
+				id = Identifier.fromNamespaceAndPath("ultracraft", "dynamic/v1_arm_" + merged.size());
+				NativeImage img = merge(png(cfg, "ultracraft_arm_" + r.tex + ".png"), r.glow >= 0 ? png(cfg, "ultracraft_arm_glow_" + r.glow + ".png") : null);
+				if (img != null) register(textures, id, img);
+				merged.put(r.tex + "/" + r.glow, id);
+			}
+			list.add(new Part(r.pos, r.nrm, r.uv, r.idx, id));
+		}
+		fov = nfov;
+		hx = nhx;
+		hy = nhy;
+		hz = nhz;
+		extent = nextent;
 		PARTS.clear();
 		PARTS.addAll(list);
 		loaded = !PARTS.isEmpty();
 		loadedStamp = stamp;
 		org.slf4j.LoggerFactory.getLogger("ultracraft").info("V1 arm loaded: {} parts, hand ({}, {}, {}), fov {}", parts, hx, hy, hz, fov);
+	}
+
+	/** A part as the file had it, before the textures are made: nothing here touches the renderer's state. */
+	private record Raw(float[] pos, float[] nrm, float[] uv, int[] idx, int tex, int glow) {}
+
+	/** Registers the dynamic arm texture; TextureManager.register closes any previous texture under the same id. */
+	private static void register(net.minecraft.client.renderer.texture.TextureManager textures, Identifier id, NativeImage img) {
+		try {
+			textures.register(id, new DynamicTexture(() -> "ultracraft V1 arm", img));
+		} catch (RuntimeException e) {
+			img.close();
+			org.slf4j.LoggerFactory.getLogger("ultracraft").warn("V1 arm texture {}: {}", id, e.toString());
+		}
 	}
 
 	/** The arm with its hand at the pose's origin (the held item's grip); x right, y up, z toward the eye. */
@@ -180,7 +209,10 @@ final class V1ArmMesh {
 	 */
 	private static NativeImage merge(NativeImage base, NativeImage glow) {
 		if (base == null) return glow;
-		if (glow == null || base.getWidth() != glow.getWidth() || base.getHeight() != glow.getHeight()) return base;
+		if (glow == null || base.getWidth() != glow.getWidth() || base.getHeight() != glow.getHeight()) {
+			if (glow != null) glow.close();
+			return base;
+		}
 		for (int y = 0; y < base.getHeight(); y++) {
 			for (int x = 0; x < base.getWidth(); x++) {
 				int a = base.getPixel(x, y), g = glow.getPixel(x, y);
@@ -190,6 +222,8 @@ final class V1ArmMesh {
 				base.setPixel(x, y, (255 << 24) | (r << 16) | (gg << 8) | b);
 			}
 		}
+		// only read: the result is the diffuse's own image, and the glow map's goes back
+		glow.close();
 		return base;
 	}
 }

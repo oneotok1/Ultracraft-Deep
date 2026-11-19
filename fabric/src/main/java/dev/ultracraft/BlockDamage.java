@@ -5,7 +5,9 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseFireBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LiquidBlock;
@@ -40,14 +42,35 @@ final class BlockDamage {
 		}
 	}
 
-	private static final Map<BlockPos, Hurt> HURT = new HashMap<>();
+	private static final Map<ResourceKey<Level>, Map<BlockPos, Hurt>> HURTS = new HashMap<>();
 	/** Crack overlays are keyed by a "breaker" id; keep ours far away from real entity ids. */
 	private static int nextBreaker = 0x40000000;
+
+	/** The cracks of one dimension: the same block position in another dimension is another block. */
+	private static Map<BlockPos, Hurt> hurts(ServerLevel level) {
+		return HURTS.computeIfAbsent(level.dimension(), k -> new HashMap<>());
+	}
+
+	/** The world closed: no cracks outlive it - and the clients are told, or the last stage they were sent stays drawn. */
+	static void reset(net.minecraft.server.MinecraftServer server) {
+		if (server != null) {
+			for (Map.Entry<ResourceKey<Level>, Map<BlockPos, Hurt>> byLevel : HURTS.entrySet()) {
+				ServerLevel level = server.getLevel(byLevel.getKey());
+				if (level == null) continue;
+				for (Map.Entry<BlockPos, Hurt> hurt : byLevel.getValue().entrySet())
+					level.destroyBlockProgress(hurt.getValue().breakerId, hurt.getKey(), -1);
+			}
+		}
+		HURTS.clear();
+	}
 
 	private BlockDamage() {}
 
 	/** A weapon hit at point (Minecraft coordinates) travelling along dir; radius > 0 spreads it (heavy impacts). */
 	static void hit(ServerLevel level, ServerPlayer by, Vec3 point, Vec3 dir, float damage, float radius) {
+		// the caller's radius comes from an upgrade level, so its natural range is small: a malformed or unknown value
+		// must not turn one swing into a ball of thousands of blocks
+		radius = Math.max(0f, Math.min(8f, radius));
 		heal(level);
 		BlockPos center = find(level, point, dir);
 		if (center == null) return;
@@ -64,6 +87,7 @@ final class BlockDamage {
 					// one struck instead of only ever cracking
 					if (d > radius + 0.5) continue;
 					BlockPos p = center.offset(dx, dy, dz);
+					if (level.isOutsideBuildHeight(p) || !level.hasChunkAt(p)) continue;
 					damage(level, by, p, Vec3.atCenterOf(p), damage * (float) Math.max(0.4, 1.0 - 0.35 * d / Math.max(radius, 0.5)));
 				}
 			}
@@ -102,6 +126,9 @@ final class BlockDamage {
 	 * blasted out (only the hardest blocks crack instead), with smoke puffs along the way.
 	 */
 	static void tunnel(ServerLevel level, ServerPlayer by, Vec3 start, Vec3 dir, float length, float radius) {
+		// the railcannon's own figures are length 48 and radius a few blocks: these bounds are the same guard as hit()'s
+		length = Math.max(0f, Math.min(64f, length));
+		radius = Math.max(0f, Math.min(8f, radius));
 		heal(level);
 		int r = (int) Math.ceil(radius);
 		Set<BlockPos> seen = new HashSet<>();
@@ -114,6 +141,7 @@ final class BlockDamage {
 					for (int dz = -r; dz <= r; dz++) {
 						BlockPos p = center.offset(dx, dy, dz);
 						if (!seen.add(p)) continue;
+						if (level.isOutsideBuildHeight(p) || !level.hasChunkAt(p)) continue;
 						Vec3 rel = Vec3.atCenterOf(p).subtract(start);
 						double along = rel.dot(dir);
 						if (along < -0.5 || along > length) continue;
@@ -128,15 +156,17 @@ final class BlockDamage {
 
 	/** Blast a block out like an explosion would (quietly, some drops), or crack it if it's too hard. */
 	private static boolean smash(ServerLevel level, ServerPlayer by, BlockPos pos, float damage) {
+		if (level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos)) return false;
 		BlockState s = level.getBlockState(pos);
 		if (s.isAir() || s.getBlock() instanceof LiquidBlock || s.is(UltracraftCommon.UK_SHOP)) return false;
 		float hardness = s.getDestroySpeed(level, pos);
 		if (hardness < 0f) return false;
 		float health = Math.max(0.25f, hardness * HP_PER_HARDNESS);
-		Hurt h = HURT.get(pos);
+		Map<BlockPos, Hurt> hurt = hurts(level);
+		Hurt h = hurt.get(pos);
 		float total = damage + (h != null ? h.damage : 0f);
 		if (total < health) {
-			Hurt hh = HURT.computeIfAbsent(pos.immutable(), k -> new Hurt(nextBreaker++));
+			Hurt hh = hurt.computeIfAbsent(pos.immutable(), k -> new Hurt(nextBreaker++));
 			hh.damage = total;
 			hh.last = System.currentTimeMillis();
 			level.destroyBlockProgress(hh.breakerId, pos, Math.min(9, (int) (total / health * 10f)));
@@ -144,7 +174,7 @@ final class BlockDamage {
 		}
 		if (h != null) {
 			level.destroyBlockProgress(h.breakerId, pos, -1);
-			HURT.remove(pos);
+			hurt.remove(pos);
 		}
 		if (level.random.nextFloat() < RAIL_DROP_CHANCE) {
 			BlockEntity be = s.hasBlockEntity() ? level.getBlockEntity(pos) : null;
@@ -193,10 +223,11 @@ final class BlockDamage {
 					// the blow falls off with the square of the distance: full at the centre, gone at the ball's edge
 					float force = power * 2.5f * (float) (1.0 - d2 / reach2);
 					float health = Math.max(0.25f, hardness * HP_PER_HARDNESS);
-					Hurt h = HURT.get(p);
+					Map<BlockPos, Hurt> hurt = hurts(level);
+					Hurt h = hurt.get(p);
 					if (force + (h != null ? h.damage : 0f) < health) {
 						// too hard from where it stands: it cracks, and a later blast finishes it
-						Hurt hh = HURT.computeIfAbsent(p.immutable(), k -> new Hurt(nextBreaker++));
+						Hurt hh = hurt.computeIfAbsent(p.immutable(), k -> new Hurt(nextBreaker++));
 						hh.damage += force;
 						hh.last = System.currentTimeMillis();
 						level.destroyBlockProgress(hh.breakerId, p, Math.min(9, (int) (hh.damage / health * 10f)));
@@ -204,7 +235,7 @@ final class BlockDamage {
 					}
 					if (h != null) {
 						level.destroyBlockProgress(h.breakerId, p, -1);
-						HURT.remove(p);
+						hurt.remove(p);
 					}
 					// a blast takes its loot the way an explosion does: some of it, not every last block
 					if (level.random.nextFloat() < BLAST_DROPS) {
@@ -234,6 +265,7 @@ final class BlockDamage {
 
 	private static void damage(ServerLevel level, ServerPlayer by, BlockPos pos, Vec3 at, float damage) {
 		if (damage <= 0f) return;
+		if (level.isOutsideBuildHeight(pos) || !level.hasChunkAt(pos)) return;
 		BlockState s = level.getBlockState(pos);
 		if (s.isAir() || s.getCollisionShape(level, pos).isEmpty()) return;
 		// ULTRAKILL's shops take no damage from V1's guns (as in ULTRAKILL)
@@ -241,7 +273,8 @@ final class BlockDamage {
 		float hardness = s.getDestroySpeed(level, pos);
 		if (hardness < 0f) return;
 		float health = Math.max(0.25f, hardness * HP_PER_HARDNESS);
-		Hurt h = HURT.computeIfAbsent(pos.immutable(), k -> new Hurt(nextBreaker++));
+		Map<BlockPos, Hurt> hurt = hurts(level);
+		Hurt h = hurt.computeIfAbsent(pos.immutable(), k -> new Hurt(nextBreaker++));
 		h.damage += damage;
 		h.last = System.currentTimeMillis();
 		// the block's own hit sound and crumbs where it was struck
@@ -249,17 +282,18 @@ final class BlockDamage {
 		level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, s), at.x, at.y, at.z, 6, 0.1, 0.1, 0.1, 0.1);
 		if (h.damage >= health) {
 			level.destroyBlockProgress(h.breakerId, pos, -1);
-			HURT.remove(pos);
+			hurt.remove(pos);
 			level.destroyBlock(pos, true, by);
 		} else {
 			level.destroyBlockProgress(h.breakerId, pos, Math.min(9, (int) (h.damage / health * 10f)));
 		}
 	}
 
-	/** Cracks nobody kept hitting close up again. */
+	/** Cracks nobody kept hitting close up again, in this dimension only. */
 	static void heal(ServerLevel level) {
 		long now = System.currentTimeMillis();
-		Iterator<Map.Entry<BlockPos, Hurt>> it = HURT.entrySet().iterator();
+		Map<BlockPos, Hurt> hurt = hurts(level);
+		Iterator<Map.Entry<BlockPos, Hurt>> it = hurt.entrySet().iterator();
 		while (it.hasNext()) {
 			Map.Entry<BlockPos, Hurt> e = it.next();
 			Hurt h = e.getValue();

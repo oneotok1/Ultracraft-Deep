@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using TMPro;
 using UnityEngine;
@@ -110,20 +111,34 @@ namespace UltraBridge
             ApplyShopFont(up.page.transform);
         }
 
-        /// <summary>Puts the Chinese font on every text under <paramref name="root"/> that actually holds Chinese.
-        /// Only those: a label still in English keeps ULTRAKILL's own font and so its own look. This covers the main
-        /// menu's own button too, which sits outside the upgrade page and so was drawing tofu squares.</summary>
-        void ApplyShopFont(Transform root)
+        static readonly Dictionary<int, (TMP_FontAsset font, Material mat)> origFonts =
+            new Dictionary<int, (TMP_FontAsset font, Material mat)>();
+
+        internal static void ClearShopFontCache() => origFonts.Clear();
+
+        /// <summary>Puts the Chinese font on every text under <paramref name="root"/> that actually holds Chinese, and
+        /// restores ULTRAKILL's original font when a text goes back to English/numbers (e.g. once a base weapon is bought).
+        /// Only Chinese labels swap: a label in English keeps ULTRAKILL's own font and look.</summary>
+        public void ApplyShopFont(Transform root)
         {
-            if (!Zh || root == null) return;
-            var font = ChineseFont();
-            if (font == null) return;
+            if (root == null) return;
+            var font = Zh ? ChineseFont() : null;
             foreach (var t in root.GetComponentsInChildren<TMP_Text>(true))
             {
-                if (t == null || t.font == font) continue;
-                if (!HasChinese(t.text)) continue;
-                t.font = font;
-                t.fontSharedMaterial = font.material;
+                if (t == null) continue;
+                int id = t.GetInstanceID();
+                if (font != null && HasChinese(t.text))
+                {
+                    if (t.font == font) continue;
+                    if (!origFonts.ContainsKey(id)) origFonts[id] = (t.font, t.fontSharedMaterial);
+                    t.font = font;
+                    t.fontSharedMaterial = font.material;
+                }
+                else if (ShopFont != null && t.font == ShopFont && origFonts.TryGetValue(id, out var orig) && orig.font != null)
+                {
+                    t.font = orig.font;
+                    t.fontSharedMaterial = orig.mat;
+                }
             }
         }
 

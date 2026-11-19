@@ -112,20 +112,61 @@ final class BossParty {
 		return true;
 	}
 
-	/** Where a revive marker goes: where they fell, if a teammate can stand there; else by the teammate. A fall off
-	 * the Grind's arenas has nothing to stand on: the marker goes to the arena's spawn, not the void below. */
+	/** Where a revive marker goes: on the solid top surface under where they fell (including half-slabs and midair
+	 * deaths), nudging out if clipped into a wall/column; else the arena spawn or the teammate's surface. */
 	private static Vec3 fallSpot(ServerPlayer sp, ServerPlayer mate) {
 		ServerLevel level = sp.level();
-		BlockPos feet = sp.blockPosition();
-		for (int dy = 0; dy <= 3; dy++) {
-			BlockPos below = feet.below(dy + 1);
-			if (level.getBlockState(below).isFaceSturdy(level, below, Direction.UP) && level.getFluidState(below.above()).isEmpty()
-				&& level.noCollision(sp.getType().getDimensions().makeBoundingBox(Vec3.atBottomCenterOf(below.above())))) {
-				return Vec3.atBottomCenterOf(below.above());
+		Vec3 direct = surfaceNear(level, sp, sp.getX(), sp.getY(), sp.getZ(), 48);
+		if (direct != null) return direct;
+		Vec3 fell = CyberGrind.markerSpot(sp);
+		if (fell != null) return fell;
+		Vec3 mateGround = surfaceNear(level, sp, mate.getX(), mate.getY(), mate.getZ(), 48);
+		return mateGround != null ? mateGround : mate.position();
+	}
+
+	private static Vec3 surfaceNear(ServerLevel level, ServerPlayer sp, double px, double py, double pz, int maxDown) {
+		int bx = net.minecraft.util.Mth.floor(px), bz = net.minecraft.util.Mth.floor(pz);
+		Vec3 center = surfaceAt(level, sp, bx, py, bz, maxDown);
+		if (center != null) return center;
+		Vec3 best = null;
+		double bestDist = Double.MAX_VALUE;
+		for (int r = 1; r <= 2; r++) {
+			for (int dx = -r; dx <= r; dx++) {
+				for (int dz = -r; dz <= r; dz++) {
+					if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
+					Vec3 cand = surfaceAt(level, sp, bx + dx, py, bz + dz, maxDown);
+					if (cand == null) continue;
+					double d = (cand.x - px) * (cand.x - px) + (cand.z - pz) * (cand.z - pz);
+					if (d < bestDist) {
+						bestDist = d;
+						best = cand;
+					}
+				}
+			}
+			if (best != null) return best;
+		}
+		return null;
+	}
+
+	private static Vec3 surfaceAt(ServerLevel level, ServerPlayer sp, int bx, double py, int bz, int maxDown) {
+		int startY = Math.min(level.getMaxY() - 1, net.minecraft.util.Mth.floor(py + 0.6));
+		int minY = Math.max(level.getMinY(), net.minecraft.util.Mth.floor(py) - maxDown);
+		if (!level.hasChunkAt(new BlockPos(bx, Math.max(level.getMinY(), startY), bz))) return null;
+		BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+		for (int y = startY; y >= minY; y--) {
+			m.set(bx, y, bz);
+			var state = level.getBlockState(m);
+			if (state.isAir() || !level.getFluidState(m).isEmpty()) continue;
+			var shape = state.getCollisionShape(level, m);
+			if (shape.isEmpty()) continue;
+			double topY = y + shape.max(Direction.Axis.Y);
+			Vec3 at = new Vec3(bx + 0.5, topY, bz + 0.5);
+			if (level.getFluidState(BlockPos.containing(at)).isEmpty()
+				&& level.noCollision(sp.getType().getDimensions().makeBoundingBox(at))) {
+				return at;
 			}
 		}
-		Vec3 fell = CyberGrind.markerSpot(sp);
-		return fell != null ? fell : mate.position();
+		return null;
 	}
 
 	/**

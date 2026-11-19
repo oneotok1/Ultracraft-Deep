@@ -511,13 +511,6 @@ namespace UltraBridge
                             h.go.transform.position = h.ground + Vector3.down * K * (1f - f);
                             break;
                         }
-                        case Entrance.Statue:
-                            if (Time.frameCount % 6 == 0)
-                            {
-                                var b = EnemyBounds(h.eid);
-                                Zap(b.center + Vector3.up * b.extents.y * 0.5f, b.center + UnityEngine.Random.onUnitSphere * b.extents.magnitude, new Color(1f, 0.85f, 0.3f, 0.8f));
-                            }
-                            break;
                     }
                 }
                 if (!landed && (def.style == Entrance.Drop || def.style == Entrance.Sky) && e >= fall)
@@ -574,8 +567,6 @@ namespace UltraBridge
                 if (def.style == Entrance.Statue || def.style == Entrance.Beam) MonoSingleton<CameraController>.Instance?.CameraShake(0.6f);
             }
         }
-
-        static Material glowMat;
 
         /// <summary>A bright see-through colour (the pillar, the soul).</summary>
         static Material Glow(Color c)

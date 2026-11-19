@@ -53,6 +53,10 @@ namespace UltraBridge
 
         static readonly Dictionary<int, string> weaponKinds = new Dictionary<int, string>();
 
+        /// <summary>The guns are being rebuilt (ResetWeapons destroys and makes new ones): Unity reuses instance ids,
+        /// so an entry left from the old ones would name a new gun as an old kind.</summary>
+        internal static void ClearWeaponKinds() { weaponKinds.Clear(); }
+
         /// <summary>Which of V1's weapons a weapon object is (rev, sho, nai, rai, rock), or null for anything else.</summary>
         public static string WeaponKind(GameObject w)
         {
@@ -125,8 +129,8 @@ namespace UltraBridge
         {
             if (UcPrices.TryGetValue(gear, out var p)) return p;
             if (shopCost > 0) return shopCost;
-            // a variant the shop has no price for: green, then red, cost more
-            return gear.EndsWith("2") ? 20000 : 10000;
+            // a variant the shop has no price for: green, then red, cost more (revolver swaps rev1=red and rev2=green)
+            return (gear == "rev1" || (gear != "rev2" && gear.EndsWith("2"))) ? 20000 : 10000;
         }
 
         /// <summary>The shop spent (or the world paid) P: ULTRAKILL's AddMoney, kept here instead of in the save.</summary>
@@ -164,6 +168,7 @@ namespace UltraBridge
                     Equips.Clear();
                     foreach (var t in UcUp.Values) { t.level = 1; t.bought = 1; }
                     gearKnown = false;
+                    Sneak.On = false;
                     HandleSky("-");
                     mcInWorld = false;
                     // out of the world the run is over too: its music stops with it (a bridge restart in the
@@ -397,6 +402,7 @@ namespace UltraBridge
             if (!levelPrepared || !v1Landed) return;
             try
             {
+                ClearWeaponKinds();
                 MonoSingleton<GunSetter>.Instance?.ResetWeapons();
                 MonoSingleton<FistControl>.Instance?.ResetFists();
                 if (hands || shopTouch) MonoSingleton<GunControl>.Instance?.NoWeapon();
@@ -1651,16 +1657,26 @@ namespace UltraBridge
         static void Postfix(VariationInfo __instance)
         {
             var w = __instance.weaponName;
-            if (!Bridge.AllWeapons || __instance.alreadyOwned || string.IsNullOrEmpty(w) || w.Length < 2 || w.StartsWith("arm")) return;
+            if (!Bridge.AllWeapons || string.IsNullOrEmpty(w) || w.Length < 2 || w.StartsWith("arm")) return;
             if (w.EndsWith("0")) return;
-            if (Bridge.Owns(w.Substring(0, w.Length - 1) + "0")) return;
+            if (__instance.alreadyOwned || Bridge.Owns(w.Substring(0, w.Length - 1) + "0"))
+            {
+                if (__instance.costText != null) Bridge.I?.ApplyShopFont(__instance.costText.transform);
+                if (__instance.buyButton != null) Bridge.I?.ApplyShopFont(__instance.buyButton.transform);
+                return;
+            }
             const string text = "<color=red>Buy the weapon first</color>";
             var shown = Bridge.Zh ? "<color=red>请先购买该武器</color>" : text;
-            if (__instance.costText != null) __instance.costText.text = shown;
+            if (__instance.costText != null)
+            {
+                __instance.costText.text = shown;
+                Bridge.I?.ApplyShopFont(__instance.costText.transform);
+            }
             var b = __instance.buyButton;
             if (b == null) return;
-            var label = b.GetComponentInChildren<TMP_Text>();
+            var label = b.GetComponentInChildren<TMP_Text>(true);
             if (label != null) label.text = shown;
+            Bridge.I?.ApplyShopFont(b.transform);
             b.failure = true;
             var button = b.GetComponent<Button>();
             if (button != null) button.interactable = false;

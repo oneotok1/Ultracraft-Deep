@@ -80,19 +80,7 @@ namespace UltraBridge
                     NoOrgans(burst);
                     OnBody(burst, body);
                 }
-                // gibs, thrown hard
                 // no gibs: ULTRAKILL's organ pieces looked like big entrails on Minecraft's mobs
-                int gibs = 0;
-                for (int i = 0; i < gibs; i++)
-                {
-                    var gib = bsm.GetGib(BurstGibs[i % BurstGibs.Length]);
-                    if (gib == null) continue;
-                    gib.transform.SetPositionAndRotation(at + Random.insideUnitSphere * spread, Random.rotation);
-                    gz.SetGoreZone(gib);
-                    gib.SetActive(true);
-                    var rb = gib.GetComponent<Rigidbody>();
-                    if (rb != null) rb.AddForce(Random.onUnitSphere * 7f + Vector3.up * 8f, ForceMode.VelocityChange);
-                }
             }
             catch (System.Exception e) { Plugin.Log.LogDebug("burst: " + e.Message); }
             // more spray out of the body (it heals a little where it lands on V1)

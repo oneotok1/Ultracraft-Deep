@@ -29,6 +29,8 @@ namespace UltraBridge
         public int animHash;
         public Vector3 feetOffset;
         public Vector3 target;
+        public Vector3 moveVel;
+        public float baseSpeed;
         public float yaw;
         public bool placed;
     }
@@ -36,6 +38,8 @@ namespace UltraBridge
     public partial class Bridge
     {
         readonly Dictionary<int, UkPuppet> puppets = new Dictionary<int, UkPuppet>();
+        // ids whose enemy cannot be shown here (its prefab is not in this build): tried once, not on every PUPS line
+        readonly HashSet<int> puppetFailed = new HashSet<int>();
         /// <summary>The other V1 we're dueling (their Minecraft id): our shots hurt them (Minecraft's Duels).</summary>
         internal int duelWith = int.MinValue;
 
@@ -163,13 +167,10 @@ namespace UltraBridge
                 if (p == null)
                 {
                     if (dead) continue;
+                    // can't show it (unknown here): remembered, so it is not rebuilt on every PUPS line
+                    if (puppetFailed.Contains(id)) continue;
                     p = MakePuppet(id, a[1]);
-                    if (p == null)
-                    {
-                        // can't show it (unknown here): don't try every frame
-                        puppets[id] = null;
-                        continue;
-                    }
+                    if (p == null) { puppetFailed.Add(id); continue; }
                     puppets[id] = p;
                 }
                 p.target = McToUk(new Vector3(F(a[2]), F(a[3]), F(a[4])));
@@ -177,8 +178,14 @@ namespace UltraBridge
                 int anim = int.Parse(a[6]);
                 if (anim != 0 && anim != p.animHash && p.anim != null)
                 {
-                    p.animHash = anim;
-                    try { if (p.anim.HasState(0, anim)) p.anim.CrossFade(anim, 0.1f, 0); }
+                    try
+                    {
+                        if (p.anim.isActiveAndEnabled && p.anim.HasState(0, anim))
+                        {
+                            p.animHash = anim;
+                            p.anim.CrossFade(anim, 0.1f, 0);
+                        }
+                    }
                     catch (Exception e) { Plugin.Log.LogDebug("puppet anim: " + e.Message); }
                 }
                 if (dead) KillPuppet(id, p);
@@ -189,8 +196,14 @@ namespace UltraBridge
             {
                 var p = puppets[id];
                 puppets.Remove(id);
-                if (p != null) Destroy(p.gameObject);
+                if (p != null)
+                {
+                    if (p.eid != null) p.eid.dead = true;
+                    Destroy(p.gameObject);
+                }
             }
+            // an id that leaves Minecraft's list may come back on a new enemy: forget the refusal with it
+            foreach (var id in new List<int>(puppetFailed)) if (!seen.Contains(id)) puppetFailed.Remove(id);
         }
 
         UkPuppet MakePuppet(int id, string key)
@@ -231,7 +244,12 @@ namespace UltraBridge
                 if (mb is BossHealthBar) { DestroyImmediate(mb); continue; }
                 mb.enabled = false;
             }
-            foreach (var agent in go.GetComponentsInChildren<NavMeshAgent>(true)) agent.enabled = false;
+            float navSpeed = 0f;
+            foreach (var agent in go.GetComponentsInChildren<NavMeshAgent>(true))
+            {
+                if (navSpeed <= 0f && agent.speed > 0f) navSpeed = agent.speed;
+                agent.enabled = false;
+            }
             foreach (var rb in go.GetComponentsInChildren<Rigidbody>(true))
             {
                 rb.isKinematic = true;
@@ -244,9 +262,17 @@ namespace UltraBridge
             p.id = id;
             p.key = key;
             p.eid = eid;
+            p.baseSpeed = navSpeed;
             p.anim = go.GetComponentInChildren<Animator>(true);
-            if (p.anim != null) p.anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
             holder.SetActive(true);
+            if (p.anim != null)
+            {
+                p.anim.enabled = true;
+                p.anim.speed = 1f;
+                p.anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                if (HasParam(p.anim, "WalkSpeed", AnimatorControllerParameterType.Float) && Mathf.Abs(p.anim.GetFloat("WalkSpeed")) < 0.01f)
+                    p.anim.SetFloat("WalkSpeed", 1f);
+            }
             // where its feet are from its pivot (Minecraft says where its feet are)
             if (eid != null)
             {
@@ -262,6 +288,7 @@ namespace UltraBridge
         {
             puppets[id] = null;
             if (p == null) return;
+            if (p.eid != null) p.eid.dead = true;
             var at = p.eid != null ? EnemyBounds(p.eid).center : p.transform.position;
             SpawnGore(p.eid, GoreType.Head, at, false, -1);
             SpawnGore(p.eid, GoreType.Body, at + Vector3.up * 0.5f, false, 3);
@@ -286,23 +313,48 @@ namespace UltraBridge
 
         void ClearPuppets()
         {
-            foreach (var p in puppets.Values) if (p != null) Destroy(p.gameObject);
+            foreach (var p in puppets.Values)
+            {
+                if (p == null) continue;
+                if (p.eid != null) p.eid.dead = true;
+                Destroy(p.gameObject);
+            }
             puppets.Clear();
+            puppetFailed.Clear();
         }
 
         // ------------------------------------------------------------ every frame
 
         void UpdateMultiplayer()
         {
-            float t = Mathf.Clamp01(Time.unscaledDeltaTime * 15f);
+            float dt = Mathf.Max(Time.unscaledDeltaTime, 0.0005f);
+            float t = Mathf.Clamp01(dt * 15f);
             foreach (var p in puppets.Values)
             {
                 if (p == null) continue;
                 var want = p.target + p.feetOffset;
+                var prev = p.transform.position;
                 // Minecraft's stand-in moves in ticks: glide between them
-                p.transform.position = !p.placed || (p.transform.position - want).sqrMagnitude > 16f * K * K ? want : Vector3.Lerp(p.transform.position, want, t);
+                bool snap = !p.placed || (prev - want).sqrMagnitude > 16f * K * K;
+                p.transform.position = snap ? want : Vector3.Lerp(prev, want, t);
                 p.placed = true;
                 p.transform.rotation = Quaternion.Slerp(p.transform.rotation, Quaternion.Euler(0f, p.yaw, 0f), t);
+                if (p.anim != null && p.anim.isActiveAndEnabled)
+                {
+                    var instVel = snap ? Vector3.zero : (p.transform.position - prev) / dt;
+                    p.moveVel = Vector3.Lerp(p.moveVel, instVel, Mathf.Clamp01(dt * 12f));
+                    float hSpeed = new Vector2(p.moveVel.x, p.moveVel.z).magnitude;
+                    float refSpeed = p.baseSpeed > 0.5f ? p.baseSpeed : 10f;
+                    float normSpeed = hSpeed > 0.4f ? Mathf.Clamp(hSpeed / refSpeed, 0.25f, 2f) : 0f;
+                    bool moving = hSpeed > 0.6f;
+                    bool running = hSpeed > 3f;
+                    bool falling = p.moveVel.y < -3f;
+                    if (HasParam(p.anim, "RunSpeed", AnimatorControllerParameterType.Float)) p.anim.SetFloat("RunSpeed", normSpeed);
+                    if (HasParam(p.anim, "Speed", AnimatorControllerParameterType.Float)) p.anim.SetFloat("Speed", normSpeed);
+                    if (HasParam(p.anim, "Running", AnimatorControllerParameterType.Bool)) p.anim.SetBool("Running", running);
+                    if (HasParam(p.anim, "Walking", AnimatorControllerParameterType.Bool)) p.anim.SetBool("Walking", moving);
+                    if (HasParam(p.anim, "Falling", AnimatorControllerParameterType.Bool)) p.anim.SetBool("Falling", falling);
+                }
                 if (Time.frameCount % 10 == 0) LightUp(p.gameObject, LightNear(p.transform.position), 0.4f);
             }
             foreach (var p in proxies.Values)
@@ -317,25 +369,30 @@ namespace UltraBridge
                     // in the air as their own ULTRAKILL has it (Minecraft's movement comes in ticks: going by it, the
                     // jump started over and over)
                     p.v1Anim.SetBool("InAir", p.remoteKnown ? !p.remoteGrounded : Mathf.Abs(v.y) > 2f * K);
-                    if (HasParam(p.v1Anim, "Sliding")) p.v1Anim.SetBool("Sliding", p.remoteSliding);
+                    if (HasParam(p.v1Anim, "Sliding", AnimatorControllerParameterType.Bool)) p.v1Anim.SetBool("Sliding", p.remoteSliding);
                 }
                 if (Time.frameCount % 10 == 0) LightUp(p.v1Body.gameObject, LightNear(p.transform.position), 0.5f);
             }
         }
 
-        static readonly Dictionary<Animator, HashSet<string>> animParams = new Dictionary<Animator, HashSet<string>>();
+        static readonly Dictionary<Animator, Dictionary<string, AnimatorControllerParameterType>> animParams =
+            new Dictionary<Animator, Dictionary<string, AnimatorControllerParameterType>>();
 
-        static bool HasParam(Animator a, string name)
+        static Dictionary<string, AnimatorControllerParameterType> ParamsOf(Animator a)
         {
-            if (!animParams.TryGetValue(a, out var set))
+            if (!animParams.TryGetValue(a, out var map))
             {
-                set = new HashSet<string>();
-                foreach (var p in a.parameters) set.Add(p.name);
-                animParams[a] = set;
-                Plugin.Log.LogInfo("V1 body animator: " + string.Join(", ", set));
+                map = new Dictionary<string, AnimatorControllerParameterType>();
+                foreach (var p in a.parameters) map[p.name] = p.type;
+                animParams[a] = map;
             }
-            return set.Contains(name);
+            return map;
         }
+
+        static bool HasParam(Animator a, string name) => ParamsOf(a).ContainsKey(name);
+
+        static bool HasParam(Animator a, string name, AnimatorControllerParameterType type) =>
+            ParamsOf(a).TryGetValue(name, out var t) && t == type;
 
         // ------------------------------------------------------------ other V1s
 

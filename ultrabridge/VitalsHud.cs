@@ -52,7 +52,26 @@ namespace UltraBridge
         {
             if (sliders == null) return;
             for (int i = 0; i < sliders.Length; i++)
-                if (sliders[i] != null && !Mathf.Approximately(sliders[i].maxValue, max)) sliders[i].maxValue = max;
+            {
+                var s = sliders[i];
+                if (s == null) continue;
+                // hpSliders/afterImageSliders[0] is the main 0..100 bar; [1] is the 100..200 Supercharge bar.
+                // Setting maxValue = 100 on a slider whose minValue is 100 collapses its range to 0, making
+                // SliderToFillAmount compute 0/0 = NaN (a full 360-degree crosshair ring).
+                bool overheal = s.minValue >= 1f;
+                float wantMin = overheal ? max : 0f;
+                float wantMax = overheal ? max * 2f : max;
+                if (wantMax > s.maxValue)
+                {
+                    if (!Mathf.Approximately(s.maxValue, wantMax)) s.maxValue = wantMax;
+                    if (!Mathf.Approximately(s.minValue, wantMin)) s.minValue = wantMin;
+                }
+                else
+                {
+                    if (!Mathf.Approximately(s.minValue, wantMin)) s.minValue = wantMin;
+                    if (!Mathf.Approximately(s.maxValue, wantMax)) s.maxValue = wantMax;
+                }
+            }
         }
 
         static int Difficulty()
@@ -77,7 +96,9 @@ namespace UltraBridge
         RectTransform labelRect;
         Image bar;
         RectTransform barRect;
+        Material barMat;
         string shown = "";
+        static readonly Vector3[] corners = new Vector3[4];
 
         public void UpdateAbsorb(HealthBar hb, float hp, float absorb, int max)
         {
@@ -173,7 +194,7 @@ namespace UltraBridge
             }
             var fr = (RectTransform)filler;
             if (fr == null) return;
-            var c = new Vector3[4];
+            var c = corners;
             area.GetWorldCorners(c);
             Vector3 bl = fr.InverseTransformPoint(c[0]), tr = fr.InverseTransformPoint(c[2]);
             float w = tr.x - bl.x, h = tr.y - bl.y;
@@ -200,7 +221,7 @@ namespace UltraBridge
             {
                 var pm = MonoSingleton<PrefsManager>.Instance;
                 float zt = pm != null && pm.GetBool("hudAlwaysOnTop") ? 8f : 4f;
-                if (bar.material != null && Mathf.Abs(bar.material.GetFloat("_ZTest") - zt) > 0.01f) bar.material.SetFloat("_ZTest", zt);
+                if (barMat != null && Mathf.Abs(barMat.GetFloat("_ZTest") - zt) > 0.01f) barMat.SetFloat("_ZTest", zt);
             }
             catch (System.Exception) { }
             if (!bar.gameObject.activeSelf) bar.gameObject.SetActive(true);
@@ -224,9 +245,12 @@ namespace UltraBridge
             bar.type = src.type;
             bar.fillCenter = src.fillCenter;
             bar.pixelsPerUnitMultiplier = src.pixelsPerUnitMultiplier;
-            bar.material = src.material;
+            // a clone: the sprite's material is the HUD's own, shared by every widget, so its queue and depth test are
+            // not ours to change (a shared material set to queue 3000 also drags everything else drawn with it along)
+            barMat = src.material != null ? new Material(src.material) : null;
+            bar.material = barMat;
             // the HUD's own material sits on a queue above the text; 3000 keeps the bar under the numbers
-            if (bar.material != null) bar.material.renderQueue = 3000;
+            if (barMat != null) barMat.renderQueue = 3000;
             return true;
         }
 
@@ -239,6 +263,7 @@ namespace UltraBridge
         {
             if (label != null) Destroy(label.gameObject);
             if (bar != null) Destroy(bar.gameObject);
+            if (barMat != null) Destroy(barMat);
         }
     }
 }

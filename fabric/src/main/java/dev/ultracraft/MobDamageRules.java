@@ -65,7 +65,9 @@ public final class MobDamageRules {
 
     // ------------------------------------------------------------------ types the screen lists
 
-    private static final Map<EntityType<?>, Entity> SAMPLES = new HashMap<>();
+    /** The class of one throwaway mob of each type, never the mob itself: a static map holding entities would hold
+     * the level they were built in, world after world. */
+    private static final Map<EntityType<?>, Class<?>> SAMPLES = new HashMap<>();
     private static final Map<EntityType<?>, Integer> TYPE_CATEGORY = new HashMap<>();
     private static final Map<EntityType<?>, Boolean> TYPE_IS_MOB = new HashMap<>();
 
@@ -81,13 +83,20 @@ public final class MobDamageRules {
             "minecraft:villager", "minecraft:wandering_trader", "minecraft:iron_golem",
             "minecraft:snow_golem", "minecraft:ender_dragon", "minecraft:giant"));
 
-    /** One throwaway mob of this type, to ask it what it is; null if it cannot be built. */
-    private static Entity sample(EntityType<?> type) {
+    /** The class of one throwaway mob of this type, to ask it what it is; null if it cannot be built. */
+    private static Class<?> sample(EntityType<?> type) {
         if (SAMPLES.containsKey(type)) return SAMPLES.get(type);
-        Entity made = null;
+        Class<?> made = null;
         var level = Minecraft.getInstance().level;
         try {
-            if (level != null) made = type.create(level, EntitySpawnReason.COMMAND);
+            if (level != null) {
+                Entity e = type.create(level, EntitySpawnReason.COMMAND);
+                if (e != null) {
+                    made = e.getClass();
+                    // it was never in the world: dropped at once rather than held in a static map
+                    e.discard();
+                }
+            }
         } catch (Throwable ignored) {
             // a type that will not build (a mod's, or one that needs a real server): the category answers instead
         }
@@ -100,10 +109,11 @@ public final class MobDamageRules {
     public static boolean isMob(EntityType<?> type) {
         Boolean known = TYPE_IS_MOB.get(type);
         if (known != null) return known;
-        Entity made = sample(type);
-        boolean mob = made != null ? made instanceof Mob
+        Class<?> made = sample(type);
+        boolean mob = made != null ? Mob.class.isAssignableFrom(made)
                 : type.getCategory() != MobCategory.MISC || MISC_MOBS.contains(key(type));
-        TYPE_IS_MOB.put(type, mob);
+        // without a world the answer is a guess, and the title screen must not fix it in place
+        if (SAMPLES.containsKey(type)) TYPE_IS_MOB.put(type, mob);
         return mob;
     }
 
@@ -111,10 +121,10 @@ public final class MobDamageRules {
     public static int category(EntityType<?> type) {
         Integer known = TYPE_CATEGORY.get(type);
         if (known != null) return known;
-        Entity made = sample(type);
+        Class<?> made = sample(type);
         int cat;
         if (made != null) {
-            cat = category(made.getClass());
+            cat = category(made);
         } else {
             Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
             String key = id == null ? "" : id.toString();
@@ -122,7 +132,8 @@ public final class MobDamageRules {
                     : type.getCategory() == MobCategory.MONSTER ? HOSTILE
                     : type.getCategory() == MobCategory.MISC && !MISC_MOBS.contains(key) ? OTHER : PASSIVE;
         }
-        TYPE_CATEGORY.put(type, cat);
+        // without a world the answer is a guess, and the title screen must not fix it in place
+        if (SAMPLES.containsKey(type)) TYPE_CATEGORY.put(type, cat);
         return cat;
     }
 

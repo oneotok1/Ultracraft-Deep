@@ -442,9 +442,11 @@ namespace UltraBridge
             // a handover in flight belonged to the scene that is going and its teleport will never be answered: say so
             // now, or Minecraft sits frozen until its own timeout notices nobody is coming
             tpHoldUntil = 0f;
+            chunkHold = false;
             settleRun = 0;
             EndHandoff();
             ClearPuppets();
+            ClearRemoteLoops();
             driving = false;
             wasDriving = false;
             shove = Vector3.zero;
@@ -487,6 +489,7 @@ namespace UltraBridge
         void WorldExtrasDisconnected()
         {
             ClearPuppets();
+            ClearRemoteLoops();
             driving = false;
             undriveVel = Vector3.zero;
             sunKnown = false;
@@ -501,6 +504,12 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
             stainPos.Clear();
             stainNorm.Clear();
             stainSizeSent = false;
+            // enemies hidden behind Minecraft's blocks must be drawn again: that HIDE line stops with the link, and a
+            // body left with forceRenderingOff stays invisible in whatever scene comes next
+            foreach (var kv in hiddenEnemies) Draw(kv.Value, true);
+            hiddenEnemies.Clear();
+            // the light table names enemies of the world being left
+            lit.Clear();
             ClearGrind();
             ClearBosses();
             altButtons.Clear();
@@ -631,6 +640,14 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
         int settleRun;
         Vector3 tpHoldAt;
         bool handoffPending;
+        bool chunkHold;
+
+        void HoldForChunk(Vector3 at)
+        {
+            chunkHold = true;
+            tpHoldAt = at;
+            tpHoldUntil = Time.unscaledTime + 5f;
+        }
 
         void HoldAfterTeleport(Vector3 at)
         {
@@ -649,6 +666,20 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
         void KeepTeleportHold(NewMovement nm)
         {
             if (tpHoldUntil <= 0f) return;
+            if (chunkHold)
+            {
+                if (driving || nm.dead || Time.unscaledTime > tpHoldUntil)
+                {
+                    chunkHold = false;
+                    tpHoldUntil = 0f;
+                    return;
+                }
+                nm.transform.position = tpHoldAt;
+                nm.rb.position = tpHoldAt;
+                nm.rb.velocity = Vector3.zero;
+                fallPeak = tpHoldAt.y;
+                return;
+            }
             // both halves matter: ground under V1 while the takeover is still running means camera and HUD are still
             // coming, and a landed V1 with no ground under it drops through the world the moment it is let go. The
             // deadline is the backstop for a handover that never finishes, and it sits under Minecraft's own 5000 ms
@@ -1538,7 +1569,6 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
             Rewire(main.Find("The Cyber Grind/Cyber Grind Panel/Panel/Enter Button"), () => Net.Send("GRIND " + id));
             Rewire(main.Find("Sandbox/Sandbox Panel/Panel/Enter Button"), () => Net.Send("SPAWNS " + (spawnsOn ? 0 : 1)));
             ShopTexts(go);
-            shopObject = go;
             DressShopGear(go);
         }
 
@@ -1671,13 +1701,12 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
             ApplyShopFont(main);
         }
 
-        /// <summary>Set in DressShop so the main panels can be redone when Minecraft's language changes.</summary>
-        GameObject shopObject;
-
         /// <summary>Redoes the main menu's own text in Minecraft's language.</summary>
         internal void ShopTexts()
         {
-            if (shopObject != null) ShopTexts(shopObject);
+            // every dressed shop, not just the last one: the others were drawn in the old language too (a shop that was
+            // destroyed is gone from the scene, and go.transform would throw)
+            foreach (var kv in shops) if (kv.Value != null) ShopTexts(kv.Value);
             // a tip already on screen was drawn in the language that was current when the shop appeared
             foreach (var p in tipPanels) TipNext(p);
             foreach (var p in tipPanels) TipLabels(p);
@@ -1713,7 +1742,8 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
             "Slam down from high enough and <color=#FF4343>the ground caves in</color>.",
             "<color=#FF4343>The Cyber Grind</color> runs right here, around this terminal or in a fight inside it.\n\nIt ends when V1 dies or leaves.",
             "Your <color=#FF4343>wings</color> seem stronger here? You can carry more weapons now.\n\nIt does not change the equipment order you set in the shop.",
-            "You can afford to slow down now.\n\nPress <color=#FF4343>Left Alt</color> to sneak: building is a lot easier that way."
+            "You can afford to slow down now.\n\nPress <color=#FF4343>Left Alt</color> to sneak: building is a lot easier that way.",
+            "Minecraft's world is yours to fight ULTRAKILL's enemies in, with its own weapons.\n\nHow hard they hit is up to <color=#FF4343>your own fist</color>."
         };
 
         /// <summary>Whether ULTRAKILL's own tips are in the rotation. Minecraft's always are, so turning this off
@@ -2046,8 +2076,6 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
 
         // ------------------------------------------------------------ enemies on the terrain
 
-        readonly Dictionary<int, float> flameSent = new Dictionary<int, float>();
-
         /// <summary>A Streetcleaner's flamethrower sets the blocks it plays on alight.</summary>
         void EnemyFlames()
         {
@@ -2169,6 +2197,9 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
     static class BloodInTheLight
     {
         static readonly Dictionary<int, ParticleSystem.MinMaxGradient> original = new Dictionary<int, ParticleSystem.MinMaxGradient>();
+        // which system each entry came from, to tell the ones the scene took with it from the ones still spraying
+        static readonly Dictionary<int, ParticleSystem> source = new Dictionary<int, ParticleSystem>();
+        static readonly List<int> sweep = new List<int>();
         static readonly List<ParticleSystem> systems = new List<ParticleSystem>();
 
         static void Postfix(Bloodsplatter __instance)
@@ -2187,10 +2218,17 @@ foreach (var go in jumpPads) if (go != null) Destroy(go);
                 {
                     var main = ps.main;
                     int id = ps.GetInstanceID();
-                    if (!original.TryGetValue(id, out var o)) original[id] = o = main.startColor;
+                    if (!original.TryGetValue(id, out var o)) { original[id] = o = main.startColor; source[id] = ps; }
                     main.startColor = Tint(o, light);
                 }
-                if (original.Count > 4096) original.Clear();
+                if (original.Count > 4096)
+                {
+                    // drop the systems the scene took with it; clearing the whole table would make every live system
+                    // record its already-tinted colour as the original and go a step darker with each sweep
+                    sweep.Clear();
+                    foreach (var kv in source) if (kv.Value == null) sweep.Add(kv.Key);
+                    foreach (var id in sweep) { source.Remove(id); original.Remove(id); }
+                }
             }
             catch (Exception e) { Plugin.Log.LogDebug("blood light: " + e.Message); }
         }

@@ -20,6 +20,9 @@ import org.lwjgl.glfw.GLFW;
  * the new key as a runtime override of its own binding (UKBIND), never written into its own settings.
  */
 public final class UcKeybindsScreen extends OptionsSubScreen {
+	/** No key. */
+	static final int UNBOUND = Integer.MIN_VALUE;
+
 	/** An ULTRAKILL action ("Map/Action" or "Map/Action/part" for WASD), its name here, and its default key. */
 	record Bind(String action, String label, int def) {}
 
@@ -35,6 +38,9 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 		new Bind("Weapon/PrimaryFire", "Fire", -1),
 		new Bind("Weapon/SecondaryFire", "Alt Fire", -2),
 		new Bind("Fist/Punch", "Punch", GLFW.GLFW_KEY_F),
+		// ULTRAKILL's own two forced punches: pressing one switches to that arm and punches, whatever is out now
+		new Bind("Fist/PunchFeedbacker", "Punch: Feedbacker (Blue)", UNBOUND),
+		new Bind("Fist/PunchKnuckleblaster", "Punch: Knuckleblaster (Red)", UNBOUND),
 		new Bind("Fist/ChangeFist", "Change Arm", GLFW.GLFW_KEY_G),
 		new Bind("Fist/Hook", "Whiplash", GLFW.GLFW_KEY_R),
 		new Bind("Weapon/NextVariation", "Next Variation", GLFW.GLFW_KEY_E),
@@ -56,9 +62,6 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 		alt(3, 0, "Nailgun: Attractor (Alt)"), alt(3, 1, "Nailgun: Overheat (Alt)"), alt(3, 2, "Nailgun: JumpStart (Alt)"),
 		gun(4, 0, "Railcannon: Electric"), gun(4, 1, "Railcannon: Screwdriver"), gun(4, 2, "Railcannon: Malicious"),
 		gun(5, 0, "Rockets: Freezeframe"), gun(5, 1, "Rockets: S.R.S. Cannon"), gun(5, 2, "Rockets: Firestarter"));
-
-	/** No key. */
-	static final int UNBOUND = Integer.MIN_VALUE;
 
 	/** The standard version of the weapon in that slot of that colour. A key always hands V1 exactly the weapon it
 	 * names: the shop's own choice stays as it was, and only decides what V1 carries without a key pressed. */
@@ -114,6 +117,12 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 		UkLink.send("SNEAK " + (down ? 1 : 0));
 	}
 
+	static void resetSneak() {
+		if (!sneakDown) return;
+		sneakDown = false;
+		if (UkLink.connected) UkLink.send("SNEAK 0");
+	}
+
 	/** The heading a key is listed under: what it does, not which of ULTRAKILL's maps it lives in. */
 	static String group(String action) {
 		if (isGun(action)) return "Gun Keys";
@@ -123,12 +132,51 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 	}
 
 	private final List<Button> buttons = new ArrayList<>();
+	/** What ULTRAKILL itself has each action bound to right now (BINDKEYS), so the page shows the keys the game
+	 *  really uses instead of the defaults here: a player who unbound Punch in ULTRAKILL must not see "F" here. The
+	 *  bindings this page sets stay runtime overrides (UKBIND) and are never written into ULTRAKILL's settings. */
+	private static final java.util.Map<String, Integer> live = new java.util.HashMap<>();
+
 	/** The action waiting for a key, or -1. */
 	private int waiting = -1;
 
 	public UcKeybindsScreen(Screen last) {
 		super(last, Minecraft.getInstance().options, Component.translatable("ULTRAKILL Controls"));
 		migrateBinds();
+	}
+
+	/** Ask ULTRAKILL what its controls are bound to now (it answers BINDKEYS). */
+	static void requestBinds() {
+		StringBuilder sb = new StringBuilder("BINDASK ");
+		for (Bind b : BINDS) {
+			if (isGun(b.action)) continue;
+			if (sb.length() > 8) sb.append(';');
+			sb.append(b.action);
+		}
+		UkLink.send(sb.toString());
+	}
+
+	/** BINDKEYS action=code;...: adopting ULTRAKILL's bindings. A sync overwrites whatever this page had for those
+	 *  actions, including keys set here earlier; keys changed here afterwards win again until the next sync. */
+	static void reported(String rest) {
+		live.clear();
+		for (String part : rest.split(";")) {
+			int eq = part.indexOf('=');
+			if (eq <= 0) continue;
+			String action = part.substring(0, eq);
+			String code = part.substring(eq + 1);
+			// "-" is an answer too: bound to nothing in ULTRAKILL, which must not fall back to our own default
+			int value = UNBOUND;
+			if (!code.equals("-")) {
+				try { value = Integer.parseInt(code); } catch (NumberFormatException e) { continue; }
+			}
+			live.put(action, value);
+			UltracraftConfig.ukBinds.remove(action);      // the sync overwrites this page's own binding
+			UltracraftConfig.syncedBinds.put(action, value);
+		}
+		UltracraftConfig.save();
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.screen instanceof UcKeybindsScreen screen) screen.refresh();
 	}
 
 	/** Minecraft's names ("key.keyboard.t", "key.mouse.left") of the keys rebound to ULTRAKILL. */
@@ -142,7 +190,12 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 	}
 
 	static int key(Bind b) {
-		return UltracraftConfig.ukBinds.getOrDefault(b.action, b.def);
+		Integer over = UltracraftConfig.ukBinds.get(b.action);
+		if (over != null) return over;
+		Integer synced = UltracraftConfig.syncedBinds.get(b.action);
+		if (synced != null) return synced;
+		Integer real = live.get(b.action);
+		return real != null ? real : b.def;
 	}
 
 	/** The name a gun key had before the keys carried a version ("Gun/1/0"), or null. A binding under it meant the
@@ -181,6 +234,11 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 	@Override
 	protected void addOptions() {
 		buttons.clear();
+		// the two page-wide actions sit at the very top, above the first group and without a heading of their own
+		List<AbstractWidget> top = new ArrayList<>();
+		top.add(Button.builder(Component.translatable("Sync from ULTRAKILL"), btn -> requestBinds()).width(150).build());
+		top.add(Button.builder(Component.translatable("Reset All"), btn -> resetAll()).width(150).build());
+		list.addSmall(top);
 		// grouped by what the key does: a heading per group, then a few keys to a row (one row of them all runs
 		// off the screen, and the ones past the edge can't be reached)
 		String open = null;
@@ -201,18 +259,30 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 			}).width(150).build();
 			buttons.add(b);
 			row.add(b);
-			if (row.size() == PER_ROW) {
+			// the gun keys are three colours to a weapon, so they keep the three-to-a-row grid; every other key
+			// gets Minecraft's usual two to a row (one per row left them all against the left edge)
+			int perRow = isGun(bind.action) ? PER_ROW : 2;
+			if (row.size() == perRow) {
 				list.addSmall(row);
 				row = new ArrayList<>();
 			}
 		}
-		row.add(Button.builder(Component.translatable("Reset All"), btn -> {
-			UltracraftConfig.ukBinds.clear();
-			for (Bind bind : BINDS) if (!isGun(bind.action)) UkLink.send("UKBIND " + bind.action + " -");
-			waiting = -1;
-			refresh();
-		}).width(150).build());
-		list.addSmall(row);
+		if (!row.isEmpty()) list.addSmall(row);
+	}
+
+	/** Puts every binding back to this page's default and pushes that to ULTRAKILL; nothing is pulled back. */
+	private void resetAll() {
+		UltracraftConfig.ukBinds.clear();
+		UltracraftConfig.syncedBinds.clear();
+		live.clear();
+		waiting = -1;
+		// push the page's own defaults rather than asking ULTRAKILL what it has: "UKBIND ... -" only drops our
+		// override and lets ULTRAKILL's default binding come back, which then showed up here as if it were ours
+		for (Bind bind : BINDS) {
+			if (isGun(bind.action)) continue;
+			UkLink.send("UKBIND " + bind.action + (bind.def == UNBOUND ? " -" : " " + bind.def));
+		}
+		refresh();
 	}
 
 	/** How many keys a row of the page holds. */
@@ -232,8 +302,10 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 
 	private void set(int code) {
 		Bind b = BINDS.get(waiting);
+		UltracraftConfig.syncedBinds.remove(b.action);   // set here after a sync: this page's choice wins again
 		if (code == b.def) UltracraftConfig.ukBinds.remove(b.action);
 		else UltracraftConfig.ukBinds.put(b.action, code);
+		live.put(b.action, code);
 		if (!isGun(b.action)) UkLink.send("UKBIND " + b.action + " " + code);
 		waiting = -1;
 		refresh();
@@ -248,7 +320,8 @@ public final class UcKeybindsScreen extends OptionsSubScreen {
 				if (isGun(BINDS.get(waiting).action)) UltracraftConfig.ukBinds.remove(BINDS.get(waiting).action);
 				waiting = -1;
 				refresh();
-			} else {
+			} else if (e.key() > 0) {
+				// 0 is GLFW_KEY_UNKNOWN (a key the layout cannot name): no bind to store for it
 				set(e.key());
 			}
 			return true;

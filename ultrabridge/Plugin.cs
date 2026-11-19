@@ -40,10 +40,24 @@ namespace UltraBridge
     public class Plugin : BaseUnityPlugin
     {
         internal static ManualLogSource Log;
+        internal static readonly bool LaunchedForMinecraft = HasLaunchFlag();
+
+        static bool HasLaunchFlag()
+        {
+            foreach (var a in Environment.GetCommandLineArgs())
+                if (a == "-ultracraft" || a == "-ucinstance" || a == "-uctestboss") return true;
+            return false;
+        }
 
         private void Awake()
         {
             Log = Logger;
+            if (!LaunchedForMinecraft)
+            {
+                Log.LogInfo("UltraBridge inactive (standalone ULTRAKILL launch)");
+                enabled = false;
+                return;
+            }
             Application.runInBackground = true;
             new Harmony("dev.ultracraft.ultrabridge").PatchAll(typeof(Plugin).Assembly);
             MpFxPatches.Apply();
@@ -191,7 +205,7 @@ namespace UltraBridge
         /// burst of ordinary lines (an explosion killing a crowd sends hundreds of DIEDs at once) cannot stand in
         /// front of them: the frame's budget stops the ordinary queue, and these still go through.</summary>
         public static readonly ConcurrentQueue<string> UrgentInbox = new ConcurrentQueue<string>();
-        static readonly HashSet<string> UrgentCommands = new HashSet<string> { "IN", "TP", "ORIGIN", "RESPAWN", "FULLHEAL", "READY", "DEAD", "CONNECTED", "DISCONNECTED", "PAUSE", "LOAD", "SECCLR" };
+        static readonly HashSet<string> UrgentCommands = new HashSet<string> { "IN", "TP", "ORIGIN", "BLOCKS", "RESPAWN", "FULLHEAL", "READY", "DEAD", "CONNECTED", "DISCONNECTED", "PAUSE", "LOAD", "SECCLR", "CHUNKOK" };
 
         /// <summary>Whether this line is one the frame must not sit on. Read here, on the receiving thread, so the
         /// frame never has to look at a line twice.</summary>
@@ -222,9 +236,10 @@ namespace UltraBridge
             {
                 while (true)
                 {
+                    TcpClient c = null;
                     try
                     {
-                        var c = listener.AcceptTcpClient();
+                        c = listener.AcceptTcpClient();
                         c.NoDelay = true;
                         var s = c.GetStream();
                         lock (wlock) writer = new StreamWriter(s, new UTF8Encoding(false)) { AutoFlush = false, NewLine = "\n" };
@@ -247,6 +262,10 @@ namespace UltraBridge
                     }
                     catch (Exception e) { Plugin.Log.LogWarning("net: " + e.Message); }
                     Connected = false;
+                    // the writer belonged to the link that is going: Send must not keep writing into a closed stream,
+                    // and the client is closed so its handle goes back rather than piling up one per reconnect
+                    lock (wlock) writer = null;
+                    try { c?.Close(); } catch { }
                     Enqueue("DISCONNECTED");
                 }
             }) { IsBackground = true, Name = "UltraBridge net" }.Start();
@@ -275,6 +294,9 @@ namespace UltraBridge
         public static Bridge I;
         /// <summary>ULTRAKILL units per Minecraft block: V1's 3.5 u capsule stands for the 1.8-block player.</summary>
         public const float K = 3.5f / 1.8f;
+        /// <summary>ULTRAKILL health per point of Minecraft's: the reverse of UkEnemyEntity's UK_TO_MC (UK 1 = MC 2),
+        /// which is the scale ULTRAKILL enemies' Minecraft health bars are drawn on.</summary>
+        public const float UkFromMc = 1f / 2f;
 
         /// <summary>ULTRAKILL's frame rate cap (OPTS fps; Ultracraft's settings).</summary>
         public static int FpsCap = 120;
@@ -367,7 +389,7 @@ namespace UltraBridge
         float lastInAt = -1f;
         /// <summary>-ucnosleep: the Sandbox only hidden, as before (for comparing, or if sleeping it ever breaks something).</summary>
         internal static readonly bool NoSandboxSleep = Array.IndexOf(Environment.GetCommandLineArgs(), "-ucnosleep") >= 0;
-        internal static readonly bool LaunchedForMinecraft = Array.IndexOf(Environment.GetCommandLineArgs(), "-ultracraft") >= 0;
+        internal static bool LaunchedForMinecraft => Plugin.LaunchedForMinecraft;
 
         /// <summary>-ucinstance N: a second (third...) Ultracraft on the same computer (testing multiplayer alone) uses
         /// its own port (27110 + N - 1) and its own shared files, so the two pairs of games don't cross.</summary>
@@ -543,6 +565,20 @@ namespace UltraBridge
                 navBounds = new Bounds();
                 dollRoot = null;
                 dollFailed = false;
+                // the camera and its textures went with the scene: forgetting the size makes SizeDoll build the new
+                // camera a target instead of returning early because the size still matches the old one
+                dollW = 0;
+                dollH = 0;
+                // keys that name objects of the scene that is going
+                sectionEpoch.Clear();
+                animParams.Clear();
+                weaponKinds.Clear();
+                ClearShopFontCache();
+                ClearRemoteLoops();
+                puppetFailed.Clear();
+                hudMaskBefore = -1;
+                foreach (var eid in new List<EnemyIdentifier>(introHeld)) if (eid == null) introHeld.Remove(eid);
+                foreach (var eid in new List<EnemyIdentifier>(bossEids)) if (eid == null) bossEids.Remove(eid);
                 ResetArmExport();
                 Plugin.Log.LogInfo("scene: " + scene);
             }
@@ -716,6 +752,10 @@ namespace UltraBridge
                     break;
                 case "CONNECTED":
                     Plugin.Log.LogInfo("Minecraft connected");
+                    // a link that came back has heard nothing of V1's health: lastHp still holds the value the old
+                    // link last heard, so the HP line would wait for the next change and Minecraft would sit on its
+                    // default 100 until then
+                    lastHp = -1;
                     Screen.SetResolution(mcW, mcH, FullScreenMode.Windowed);
                     // a Minecraft that (re)connects after the level loaded still needs to hear it's ready
                     if (levelPrepared)
@@ -760,7 +800,9 @@ namespace UltraBridge
                     break;
                 }
                 case "SECCLR":
-                    foreach (var kv in sectionEpoch) sectionEpoch[kv.Key] = kv.Value + 1;
+                    // walked over a copy: writing into a Dictionary while enumerating it is exactly the exception that
+                    // would skip the ClearSections below
+                    foreach (var key in new List<string>(sectionEpoch.Keys)) sectionEpoch[key] = sectionEpoch[key] + 1;
                     ClearSections();
                     break;
                 case "TESTCOIN":
@@ -789,6 +831,7 @@ namespace UltraBridge
                     SetMcZoom(1f);
                     held.Clear();
                     buttons = 0;
+                    Sneak.On = false;
                     // let go of everything, or V1 keeps running on the last keys Minecraft held
                     if (kb != null) InputSystem.QueueStateEvent(kb, new KeyboardState());
                     if (mouse != null) InputSystem.QueueStateEvent(mouse, new MouseState());
@@ -830,6 +873,10 @@ namespace UltraBridge
                     if (originSet && o != origin)
                     {
                         ClearSections();
+                        // the water's trigger boxes are placed from Minecraft's absolute coordinates through the origin:
+                        // moved origin, same entries, and the old boxes stay where the old origin put them. Minecraft
+                        // sends them all again after a rebase (Fluids.reset), so the keys are dropped to let them land
+                        ClearFluids();
                         // "keep": the same world, only the origin moved along with V1 (floats stay precise near it), so
                         // its enemies and bosses move with it instead of going
                         bool keep = a.Length > 3 && a[3] == "keep";
@@ -853,7 +900,7 @@ namespace UltraBridge
                     mcInWorld = true;
                     var nm = MonoSingleton<NewMovement>.Instance;
                     // no V1 to hand over to: drop any hold this teleport would have armed and answer at once
-                    if (nm == null) { tpHoldUntil = 0f; handoffPending = false; Net.Send("LANDED"); break; }
+                    if (nm == null) { tpHoldUntil = 0f; chunkHold = false; handoffPending = false; Net.Send("LANDED"); break; }
                     var p = McToUk(new Vector3(F(a[0]), F(a[1]), F(a[2]))) + Vector3.up * 1.5f;
                     // Minecraft put V1 down somewhere (a pearl, a bed, off a horse): it's no longer carried
                     StopCarry();
@@ -863,11 +910,11 @@ namespace UltraBridge
                     fallPeak = p.y;
                     nm.rb.isKinematic = false;
                     nm.rb.velocity = Vector3.zero;
-                    // only the first handover is held: its scene load is what the freeze covers. Any later teleport
-                    // (/tp, a respawn, a dimension change) lands V1 and lets it move that same frame
-                    bool hold = a.Length >= 6 && a[5].Trim() == "1";
-                    if (hold) HoldAfterTeleport(p);
-                    else if (handoffPending) EndHandoff();
+                    // 1 = first handover (scene load), 2 = destination chunk not loaded yet on client, 0 = let go now
+                    int holdMode = a.Length >= 6 ? (a[5].Trim() == "2" ? 2 : a[5].Trim() == "1" ? 1 : 0) : 0;
+                    if (holdMode == 1) { chunkHold = false; HoldAfterTeleport(p); }
+                    else if (holdMode == 2) { if (handoffPending) EndHandoff(); HoldForChunk(p); }
+                    else { chunkHold = false; if (handoffPending) EndHandoff(); tpHoldUntil = 0f; }
                     // the Sandbox's start trigger is gone, so switch V1 on ourselves (movement, camera, guns, fists, HUD)
                     tpReceived = true;
                     if (!v1Landed) LandV1(nm);
@@ -882,6 +929,19 @@ namespace UltraBridge
                     // no answer to Minecraft on this frame: the handover is not over until V1 is landed and has
                     // ground under it, and that is what KeepTeleportHold watches for. Answering here is what left
                     // the world frozen for less than a tick
+                    break;
+                }
+                case "CHUNKOK":
+                {
+                    // Minecraft's client has the destination chunk now: the hold that froze V1 over unloaded
+                    // ground may let go (KeepTeleportHold does the letting go and clears its own deadline)
+                    if (chunkHold)
+                    {
+                        float waited = tpHoldUntil > 0f ? Mathf.Max(0f, tpHoldUntil - Time.unscaledTime) : 0f;
+                        chunkHold = false;
+                        tpHoldUntil = 0f;
+                        Plugin.Log.LogInfo("chunk hold released by CHUNKOK, " + waited.ToString("0.00") + "s early");
+                    }
                     break;
                 }
                 case "BLOCKS":
@@ -1382,6 +1442,26 @@ namespace UltraBridge
             WarmNavMesh();
         }
 
+        /// <summary>The navmesh settings shared by every agent type, widened for Minecraft's blocks (a block is ~1.94
+        /// units: let enemies step up one, as they would up stairs). Made once; the warm and the first bake both use it.</summary>
+        void EnsureNavSettings()
+        {
+            if (navSettings.Count > 0) return;
+            // the Sandbox's navmesh belongs to its (hidden) floor
+            NavMesh.RemoveAllNavMeshData();
+            for (int i = 0; i < NavMesh.GetSettingsCount(); i++)
+            {
+                var s = NavMesh.GetSettingsByIndex(i);
+                s.agentClimb = Mathf.Max(s.agentClimb, K * 1.05f);
+                s.overrideVoxelSize = true;
+                s.voxelSize = Mathf.Clamp(s.agentRadius / 2f, 0.2f, 0.5f);
+                var d = new NavMeshData(s.agentTypeID);
+                navSettings.Add(s);
+                navData.Add(d);
+                navInstances.Add(NavMesh.AddNavMeshData(d));
+            }
+        }
+
         /// <summary>The first navmesh build of a session costs about a second whatever it bakes (0.61 s for a single
         /// section, against 0.05 s for 36 of them right after), so pay that here: the level is prepped while Minecraft
         /// is still loading its world, and the stall lands behind its loading screen instead of when V1 arrives.</summary>
@@ -1391,21 +1471,7 @@ namespace UltraBridge
             navWarmed = true;
             try
             {
-                if (navSettings.Count == 0)
-                {
-                    NavMesh.RemoveAllNavMeshData();
-                    for (int i = 0; i < NavMesh.GetSettingsCount(); i++)
-                    {
-                        var s = NavMesh.GetSettingsByIndex(i);
-                        s.agentClimb = Mathf.Max(s.agentClimb, K * 1.05f);
-                        s.overrideVoxelSize = true;
-                        s.voxelSize = Mathf.Clamp(s.agentRadius / 2f, 0.2f, 0.5f);
-                        var d = new NavMeshData(s.agentTypeID);
-                        navSettings.Add(s);
-                        navData.Add(d);
-                        navInstances.Add(NavMesh.AddNavMeshData(d));
-                    }
-                }
+                EnsureNavSettings();
                 var empty = new List<NavMeshBuildSource>();
                 var box = new Bounds(Vector3.zero, Vector3.one * K);
                 var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -1442,10 +1508,13 @@ namespace UltraBridge
         void LandV1(NewMovement nm)
         {
             v1Landed = true;
+            ResetForcedOff(nm.gc);
+            ResetForcedOff(nm.slopeCheck);
             GameStateManager.Instance.PopState("pit-falling");
             // what this world owns (WorldGear, Progress.cs): rebuild the loadout from it
             try
             {
+                ClearWeaponKinds();
                 MonoSingleton<GunSetter>.Instance?.ResetWeapons();
                 MonoSingleton<FistControl>.Instance?.ResetFists();
             }
@@ -1504,7 +1573,11 @@ namespace UltraBridge
             {
                 if (built > 0 && sw.ElapsedMilliseconds + sectionMs >= 4) break;
                 var t = System.Diagnostics.Stopwatch.StartNew();
-                BuildSection(sectionQueue.Dequeue());
+                var queued = sectionQueue.Dequeue();
+                // one malformed section must not take the frame down with it: Update would stop before InjectInput,
+                // SendPose and Net.Flush, and this section is already out of the queue
+                try { BuildSection(queued); }
+                catch (Exception e) { Plugin.Log.LogWarning("section: " + e.Message); }
                 sectionMs = Mathf.Clamp(sectionMs * 0.7f + (float)t.Elapsed.TotalMilliseconds * 0.3f, 0.25f, 3f);
                 built++;
             }
@@ -1620,6 +1693,7 @@ namespace UltraBridge
             }
             ReleaseSectionMeshes(go);
             go.GetComponent<MeshCollider>().sharedMesh = mesh;
+            terrainDirty = true;
             // the renderer stays enabled even with nothing to occlude (see-through blocks only): ULTRAKILL's weapons
             // only count renderer-carrying colliders as static environment
             go.GetComponent<MeshFilter>().sharedMesh = occluder;
@@ -1693,6 +1767,7 @@ namespace UltraBridge
         {
             if (!sections.TryGetValue(key, out var go)) return;
             sections.Remove(key);
+            terrainDirty = true;
             if (go != null)
             {
                 ReleaseSectionMeshes(go);
@@ -1720,9 +1795,29 @@ namespace UltraBridge
         /// its gravity off, so it hung in the air until it moved. Our terrain the check holds but no longer touches leaves
         /// it the way a trigger exit would.</summary>
         bool groundFix = true;
+        bool terrainDirty;
+
+        static void ResetForcedOff(GroundCheckGroup group)
+        {
+            var list = group != null ? GroundChecks(group) : null;
+            if (list == null) return;
+            foreach (var g in list)
+            {
+                if (g != null && g.forcedOff > 0)
+                {
+                    g.forcedOff = 0;
+                    g.onGround = g.touchingGround;
+                }
+            }
+        }
 
         void KeepGroundHonest(NewMovement nm)
         {
+            if (terrainDirty)
+            {
+                terrainDirty = false;
+                Physics.SyncTransforms();
+            }
             if (!groundFix) return;
             KeepGroundHonest(nm.gc);
             KeepGroundHonest(nm.slopeCheck);
@@ -2072,6 +2167,9 @@ namespace UltraBridge
 
         void ApplyLightLevels(string rest)
         {
+            // every LIGHT line is the whole picture (V1, every one of ULTRAKILL's enemies, every shop), sent every other
+            // tick: rebuilding the table from it drops the enemies and shops that are gone, which nothing else did
+            lit.Clear();
             foreach (var entry in rest.Split(';'))
             {
                 var a = entry.Split(',');
@@ -2494,6 +2592,14 @@ namespace UltraBridge
             {
                 if (projectiles[id] != null) Destroy(projectiles[id].gameObject);
                 projectiles.Remove(id);
+            }
+            // entries past their moment say nothing any more (3 s after a parry or a landing), and Minecraft's ids are
+            // reused: dropped here rather than kept until the scene changes
+            if (projectileDone.Count > 0)
+            {
+                var stale = new List<int>();
+                foreach (var kv in projectileDone) if (kv.Value < Time.time) stale.Add(kv.Key);
+                foreach (var id in stale) projectileDone.Remove(id);
             }
         }
 
@@ -2954,11 +3060,14 @@ namespace UltraBridge
                 Plugin.Log.LogInfo("EHURT boom=" + boom + " byV1=" + byV1 + " mate=" + mate + " kind=" + (kind ?? "-")
                     + " nukeMelee=" + NukesHitAsMelee + " -> hitter='" + eid.hitter + "' type=" + eid.enemyType
                     + " dmg=" + mcDamage + " ukId=" + ukId);
-            eid.DeliverDamage(limb != null ? limb.gameObject : eid.gameObject, Vector3.zero, b.center, mcDamage / 10f, false, 0f, null);
+            // Minecraft's own damage numbers are in MC health, ULTRAKILL's in its own (UK 1 = MC 2, the scale
+            // UkEnemyEntity's bar is drawn on). The hit goes in as "punch", so a Minecraft weapon hits as hard as
+            // the Feedbacker does: its Power (40% at first, 300% fully upgraded) counts for it as well
+            eid.DeliverDamage(limb != null ? limb.gameObject : eid.gameObject, Vector3.zero, b.center, mcDamage * UkFromMc, false, 0f, null);
             if (byV1)
             {
                 // ours, or a teammate's (it counts towards whom the enemy goes for)
-                if (mate != 0) AddThreat(eid, mate, mcDamage / 10f);
+                if (mate != 0) AddThreat(eid, mate, mcDamage * UkFromMc);
                 else MarkV1Attack(eid);
                 return;
             }
@@ -3053,23 +3162,7 @@ namespace UltraBridge
             // constant stutter rather than the occasional one it is meant to be
             nextNavBake = Time.unscaledTime + 4f;
             navCenter = center;
-            if (navSettings.Count == 0)
-            {
-                // the Sandbox's navmesh belongs to its (hidden) floor
-                NavMesh.RemoveAllNavMeshData();
-                for (int i = 0; i < NavMesh.GetSettingsCount(); i++)
-                {
-                    var s = NavMesh.GetSettingsByIndex(i);
-                    // a Minecraft block is ~1.94 units: let enemies step up one, as they would up stairs
-                    s.agentClimb = Mathf.Max(s.agentClimb, K * 1.05f);
-                    s.overrideVoxelSize = true;
-                    s.voxelSize = Mathf.Clamp(s.agentRadius / 2f, 0.2f, 0.5f);
-                    var d = new NavMeshData(s.agentTypeID);
-                    navSettings.Add(s);
-                    navData.Add(d);
-                    navInstances.Add(NavMesh.AddNavMeshData(d));
-                }
-            }
+            EnsureNavSettings();
             navBounds = new Bounds(center, new Vector3(NavRadiusBlocks * 2f * K, NavHeightBlocks * K, NavRadiusBlocks * 2f * K));
             navSources.Clear();
             foreach (var go in sections.Values)
@@ -3626,9 +3719,11 @@ namespace UltraBridge
                 go.transform.position = center;
                 go.GetComponent<BoxCollider>().size = size;
                 blocks[entry] = go;
+                terrainDirty = true;
             }
             var remove = new List<string>();
             foreach (var kv in blocks) if (!seen.Contains(kv.Key)) remove.Add(kv.Key);
+            if (remove.Count > 0) terrainDirty = true;
             foreach (var k in remove)
             {
                 var go = blocks[k];
@@ -4339,17 +4434,6 @@ namespace UltraBridge
                     NoOrgans(burst);
                     OnBody(burst, null);
                 }
-                int gibs = 0;
-                for (int i = 0; i < gibs; i++)
-                {
-                    var gib = bsm.GetGib(SmallGibs[i % SmallGibs.Length]);
-                    if (gib == null) continue;
-                    gib.transform.SetPositionAndRotation(at + UnityEngine.Random.insideUnitSphere * Mathf.Max(0.3f, w * 0.4f), UnityEngine.Random.rotation);
-                    if (gz != null) gz.SetGoreZone(gib);
-                    gib.SetActive(bsm.goreOn);
-                    var rb = gib.GetComponent<Rigidbody>();
-                    if (rb != null) rb.AddForce(UnityEngine.Random.onUnitSphere * 15f + Vector3.up * 10f, ForceMode.VelocityChange);
-                }
             }
             catch (Exception e) { Plugin.Log.LogDebug("gibs: " + e.Message); }
             SpawnGore(eid, GoreType.Head, at + Vector3.up * h * 0.3f, false, 10);
@@ -4721,8 +4805,10 @@ namespace UltraBridge
         {
             if (__instance.type == FistType.Standard) Bridge.lastParryPunch = Time.time;
             // a swing that keeps its distance (a spear's thrust) would never meet the fist itself, so the window is
-            // checked as the punch goes out
-            Bridge.I?.ParryOnPunch();
+            // checked as the punch goes out. The red fist only does this under the old melee rule (blasts and the
+            // Knuckleblaster counting as the Feedbacker): otherwise a punch is a parry only for the blue arm, as in
+            // ULTRAKILL itself
+            if (__instance.type == FistType.Standard || Bridge.NukesHitAsMelee) Bridge.I?.ParryOnPunch();
         }
     }
 
@@ -4839,7 +4925,55 @@ namespace UltraBridge
     static class EidInstaKill
     {
         static void Prefix(EnemyIdentifier __instance, out bool __state) => __state = __instance.dead;
-        static void Postfix(EnemyIdentifier __instance, bool __state) => EidDeath.Log(__instance, __state, " (instakill)");
+        static void Postfix(EnemyIdentifier __instance, bool __state)
+        {
+            EidDeath.Log(__instance, __state, " (instakill)");
+            SilenceCorpse.Loops(__instance, __state);
+        }
+    }
+
+    /// <summary>A dead enemy's body stays behind with its scripts still running, and a looping AudioSource of its own
+    /// keeps playing from the corpse: the Stalker's idle hum goes on after the Stalker is dead, since nothing in its
+    /// own Update ever stops what it started while it lived (its light loop is only touched when its health matches
+    /// the lit colour it already has). Its body is a body now: whatever it was playing at the moment of death stops.
+    /// Death is EnemyIdentifier.Death; an InstaKill never reaches that, so both call here.</summary>
+    static class SilenceCorpse
+    {
+        internal static void Loops(EnemyIdentifier eid, bool wasDead)
+        {
+            if (wasDead || eid == null || eid.GetComponent<McProxy>() != null) return;
+            // its own noise, not Minecraft's mobs'
+            foreach (var src in eid.GetComponentsInChildren<AudioSource>(true))
+            {
+                if (src == null || !src.isPlaying || !src.loop) continue;
+                src.loop = false;
+                src.Stop();
+            }
+        }
+
+        internal static void Loops(EnemyIdentifier eid) => Loops(eid, false);
+    }
+
+    [HarmonyPatch(typeof(EnemyIdentifier), nameof(EnemyIdentifier.Death), new Type[] { typeof(bool) })]
+    static class EidDeathSilence
+    {
+        static void Postfix(EnemyIdentifier __instance) => SilenceCorpse.Loops(__instance);
+    }
+
+    /// <summary>The Stalker's own Update is what puts its light hum back: it compares the light's colour against
+    /// lightColors[1] scaled by health/maxHealth, and its own UpdateLightColor writes that same colour scaled by
+    /// (health+0.2)/(maxHealth+0.2), so the two only agree at full health. At zero health the right side is black and
+    /// the left is not, so the clip is re-assigned, loop is set true again and Play is called on every frame of the
+    /// corpse, which is the hum heard after the last Stalker is dead. A dead one has nothing left to charge, blink or
+    /// hum: its Update stops here.</summary>
+    [HarmonyPatch(typeof(Stalker), "Update")]
+    static class StalkerUpdateDead
+    {
+        static bool Prefix(Stalker __instance)
+        {
+            var eid = __instance != null ? __instance.GetComponent<EnemyIdentifier>() : null;
+            return eid == null || !eid.dead;
+        }
     }
 
     // ---------------------------------------------------------------- Win32

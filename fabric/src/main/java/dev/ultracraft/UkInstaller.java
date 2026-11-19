@@ -102,7 +102,13 @@ final class UkInstaller {
 
 	static Path findUltrakill() {
 		List<Path> tries = new ArrayList<>();
-		if (!UltracraftConfig.ultrakillDir.isBlank()) tries.add(Path.of(UltracraftConfig.ultrakillDir));
+		if (!UltracraftConfig.ultrakillDir.isBlank()) {
+			try {
+				tries.add(Path.of(UltracraftConfig.ultrakillDir));
+			} catch (java.nio.file.InvalidPathException e) {
+				LOG.warn("ignoring invalid ultrakillDir '{}': {}", UltracraftConfig.ultrakillDir, e.getMessage());
+			}
+		}
 		// one that's running already says where it is
 		UkLauncher.running().flatMap(p -> p.info().command()).ifPresent(c -> tries.add(Path.of(c).getParent()));
 		Path steam = steamDir();

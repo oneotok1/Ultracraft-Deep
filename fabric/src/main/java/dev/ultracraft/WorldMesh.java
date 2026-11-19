@@ -337,15 +337,14 @@ public final class WorldMesh {
 		model.collectParts(RANDOM, PARTS);
 		Vec3 off = s.getOffset(pos);
 		double ox = pos.getX() - bx + off.x, oy = pos.getY() - by + off.y, oz = pos.getZ() - bz + off.z;
-		Set<String> seen = new HashSet<>();
+		List<long[]> seen = new ArrayList<>();
 		int n = 0;
 		for (BlockModelPart part : PARTS) {
 			for (Direction d : SIDES) {
 				for (BakedQuad q : part.getQuads(d)) {
 					TextureAtlasSprite sp = q.sprite();
 					// the same four corners, whichever way round: once
-					String key = corners(q);
-					if (!seen.add(key)) continue;
+					if (!addQuad(seen, q)) continue;
 					int tex = CutoutTextures.spriteId(sp);
 					if (tex < 0) continue;
 					float du = sp.getU1() - sp.getU0(), dv = sp.getV1() - sp.getV0();
@@ -384,12 +383,12 @@ public final class WorldMesh {
 		model.collectParts(RANDOM, PARTS);
 		Vec3 off = s.getOffset(pos);
 		double ox = pos.getX() - bx + off.x, oy = pos.getY() - by + off.y, oz = pos.getZ() - bz + off.z;
-		Set<String> seen = new HashSet<>();
+		List<long[]> seen = new ArrayList<>();
 		int n = 0;
 		for (BlockModelPart part : PARTS) {
 			for (Direction d : SIDES) {
 				for (BakedQuad q : part.getQuads(d)) {
-					if (!seen.add(corners(q))) continue;
+					if (!addQuad(seen, q)) continue;
 					sb.append("13");
 					for (int i = 0; i < 4; i++) {
 						Vector3fc v = q.position(i);
@@ -406,14 +405,32 @@ public final class WorldMesh {
 		return n;
 	}
 
-	private static String corners(BakedQuad q) {
-		String[] c = new String[4];
+	/** The four corners of a quad, sorted, each packed into a long: the same quad, whichever way round it came.
+	 * Exact, not a hash: a collision here would silently drop a face. A section is 16 blocks, so a thousandth of a
+	 * block fits 14 bits and three of them fit comfortably in one long. */
+	private static long[] corners(BakedQuad q) {
+		long[] c = new long[4];
 		for (int i = 0; i < 4; i++) {
 			Vector3fc v = q.position(i);
-			c[i] = Math.round(v.x() * 1000) + ":" + Math.round(v.y() * 1000) + ":" + Math.round(v.z() * 1000);
+			long x = Math.round(v.x() * 1000.0) & 0x1FFFFFL;
+			long y = Math.round(v.y() * 1000.0) & 0x1FFFFFL;
+			long z = Math.round(v.z() * 1000.0) & 0x1FFFFFL;
+			c[i] = (x << 42) | (y << 21) | z;
 		}
 		java.util.Arrays.sort(c);
-		return String.join("|", c);
+		return c;
+	}
+
+	/** True if this quad is a new one (adds it), false if it is one already seen in any winding. A block's model has
+	 * a handful of quads, so a linear walk over them is cheaper than a set of strings. */
+	private static boolean addQuad(List<long[]> seen, BakedQuad q) {
+		long[] c = corners(q);
+		for (int i = 0; i < seen.size(); i++) {
+			long[] s = seen.get(i);
+			if (s[0] == c[0] && s[1] == c[1] && s[2] == c[2] && s[3] == c[3]) return false;
+		}
+		seen.add(c);
+		return true;
 	}
 
 	private static StringBuilder num3(StringBuilder sb, double v) {

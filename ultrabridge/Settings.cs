@@ -110,6 +110,52 @@ namespace UltraBridge
                     }
                     break;
                 }
+                case "BINDASK":
+                {
+                    // BINDASK Map/Action[/part];...: drop Ultracraft's runtime overrides for these actions and report
+                    // ULTRAKILL's own bindings (b.path), so syncing adopts ULTRAKILL's real controls instead of
+                    // echoing back our own overrides.
+                    var im = levelPrepared ? MonoSingleton<InputManager>.Instance : null;
+                    var asset = im != null && im.InputSource != null ? im.InputSource.Actions.asset : null;
+                    if (asset == null) break;
+                    var sb = new System.Text.StringBuilder("BINDKEYS ");
+                    foreach (var name in rest.Trim().Split(';'))
+                    {
+                        PendingBinds.Remove(name);
+                        var parts = name.Split('/');
+                        if (parts.Length < 2) continue;
+                        var action = FindAction(asset, parts[0] + "/" + parts[1]);
+                        string part = parts.Length > 2 ? parts[2] : null;
+                        string code = "-";
+                        if (action != null)
+                        {
+                            if (part == null)
+                            {
+                                for (int i = action.bindings.Count - 1; i >= 0; i--)
+                                    if (action.bindings[i].name == AddedBindName)
+                                        UnityEngine.InputSystem.InputActionSetupExtensions.ChangeBinding(action, i).Erase();
+                            }
+                            for (int i = 0; i < action.bindings.Count; i++)
+                            {
+                                var b = action.bindings[i];
+                                if (b.isComposite || b.name == AddedBindName) continue;
+                                if (part != null ? !(b.isPartOfComposite && b.name == part) : b.isPartOfComposite) continue;
+                                var p = b.path ?? "";
+                                if (!p.StartsWith("<Keyboard>") && !p.StartsWith("<Mouse>")) continue;
+                                if (!string.IsNullOrEmpty(b.overridePath))
+                                    UnityEngine.InputSystem.InputActionRebindingExtensions.RemoveBindingOverride(action, i);
+                                if (code == "-")
+                                {
+                                    if (p.StartsWith("<Keyboard>/")) { int g = KeyCodeOf(p.Substring(11)); if (g != -999) code = g.ToString(); }
+                                    else if (p.StartsWith("<Mouse>/")) { int m = MouseCodeOf(p.Substring(8)); if (m != -999) code = m.ToString(); }
+                                }
+                            }
+                        }
+                        sb.Append(name).Append('=').Append(code).Append(';');
+                    }
+                    Net.Send(sb.ToString());
+                    break;
+                }
                 case "BINDINFO":
                 {
                     // debug: where ULTRAKILL's controls are bound now (overrides included)
@@ -119,7 +165,7 @@ namespace UltraBridge
                     if (asset != null)
                         foreach (var name in new[] { "Movement/Move", "Movement/Jump", "Movement/Dodge", "Fist/Punch", "Weapon/PrimaryFire", "Weapon/Revolver" })
                         {
-                            var act = asset.FindAction(name);
+                            var act = FindAction(asset, name);
                             if (act == null) continue;
                             sb.Append(" | ").Append(name).Append(':');
                             foreach (var b in act.bindings) if (!b.isComposite && b.effectivePath.StartsWith("<")) sb.Append(' ').Append(b.name).Append('=').Append(b.effectivePath);
@@ -207,12 +253,14 @@ namespace UltraBridge
         /// <summary>The level is ready: every setting Ultracraft has made applies (again), and Minecraft hears the
         /// stored ones for its settings screen.</summary>
         static readonly Dictionary<string, string> PendingBinds = new Dictionary<string, string>();
+        const string AddedBindName = "uc_added";
 
         /// <summary>The name ULTRAKILL knows a weapon by, from the slot and colour its key is for: the shop's own
         /// layout, fixed by GunSetter.CheckWeapon. A null entry is a weapon with no alternate.</summary>
         static readonly string[][] GunNames =
         {
-            new[] { "rev0", "rev1", "rev2" },
+            // ULTRAKILL's revolver order is blue=rev0, green(Marksman)=rev2, red(Sharpshooter)=rev1
+            new[] { "rev0", "rev2", "rev1" },
             new[] { "sho0", "sho1", "sho2" },
             new[] { "nai0", "nai1", "nai2" },
             new[] { "rai0", "rai1", "rai2" },
@@ -267,6 +315,62 @@ namespace UltraBridge
         }
 
         /// <summary>The rebound controls as overrides on ULTRAKILL's own bindings (never saved to its files).</summary>
+        /// <summary>ULTRAKILL's asset names its actions the way the pause menu shows them ("Primary Fire", "Punch
+        /// (Feedbacker)"), not the generated code's names ("PrimaryFire"): match without spaces, punctuation or case.</summary>
+        static string ActionKey(string s)
+        {
+            var sb = new System.Text.StringBuilder(s.Length);
+            foreach (char c in s) if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+            return sb.ToString();
+        }
+
+        static UnityEngine.InputSystem.InputAction FindAction(UnityEngine.InputSystem.InputActionAsset asset, string full)
+        {
+            var exact = asset.FindAction(full);
+            if (exact != null) return exact;
+            int slash = full.IndexOf('/');
+            if (slash <= 0) return null;
+            var map = asset.FindActionMap(full.Substring(0, slash), false);
+            if (map == null) return null;
+            string want = ActionKey(full.Substring(slash + 1));
+            foreach (var a in map.actions) if (ActionKey(a.name) == want) return a;
+            return null;
+        }
+
+        /// <summary>GLFW code of what a "<Keyboard>/name" binding points at, or -999.</summary>
+        static int KeyCodeOf(string control)
+        {
+            // single letters and digits are their own GLFW codes; Enum.TryParse would read "1" as the *number* 1
+            // (Key.Space), which put the revolver on Space, the shotgun on Enter and the nailgun on Tab
+            if (control.Length == 1 && (char.IsLetter(control[0]) || char.IsDigit(control[0])))
+                return char.ToUpperInvariant(control[0]);
+
+            // ask the keyboard device for the control first
+            var kb = UnityEngine.InputSystem.InputSystem.GetDevice<UnityEngine.InputSystem.Keyboard>();
+            var ctrl = kb != null ? UnityEngine.InputSystem.InputControlPath.TryFindControl(kb, control) : null;
+            if (ctrl is UnityEngine.InputSystem.Controls.KeyControl kc) return GlfwOf(kc.keyCode);
+            if (!System.Enum.TryParse<UnityEngine.InputSystem.Key>(control, true, out var key)) return -999;
+            return GlfwOf(key);
+        }
+
+        static int GlfwOf(UnityEngine.InputSystem.Key key)
+        {
+            if (key == UnityEngine.InputSystem.Key.None) return -999;
+            for (int g = 0; g <= 348; g++) if (GlfwKey(g) == key) return g;
+            return -999;
+        }
+
+        /// <summary>Minecraft's mouse codes: -1 left, -2 right, -3 middle, -4 back, -5 forward; -999 otherwise.</summary>
+        static int MouseCodeOf(string control) => control switch
+        {
+            "leftButton" => -1,
+            "rightButton" => -2,
+            "middleButton" => -3,
+            "backButton" => -4,
+            "forwardButton" => -5,
+            _ => -999
+        };
+
         void ApplyBinds()
         {
             var im = MonoSingleton<InputManager>.Instance;
@@ -278,7 +382,7 @@ namespace UltraBridge
                 {
                     var parts = kv.Key.Split('/');
                     if (parts.Length < 2) continue;
-                    var action = asset.FindAction(parts[0] + "/" + parts[1]);
+                    var action = FindAction(asset, parts[0] + "/" + parts[1]);
                     if (action == null) continue;
                     string part = parts.Length > 2 ? parts[2] : null;
                     string path = null;
@@ -295,16 +399,47 @@ namespace UltraBridge
                             if (key != UnityEngine.InputSystem.Key.None && kb != null) path = "<Keyboard>/" + kb[key].name;
                         }
                     }
+                    int nativeIdx = -1, addedIdx = -1;
                     for (int i = 0; i < action.bindings.Count; i++)
                     {
                         var b = action.bindings[i];
                         if (b.isComposite) continue;
                         if (part != null ? !(b.isPartOfComposite && b.name == part) : b.isPartOfComposite) continue;
+                        if (b.name == AddedBindName) { if (addedIdx < 0) addedIdx = i; continue; }
                         var p = b.path ?? "";
                         if (!p.StartsWith("<Keyboard>") && !p.StartsWith("<Mouse>")) continue;
-                        if (path == null) UnityEngine.InputSystem.InputActionRebindingExtensions.RemoveBindingOverride(action, i);
-                        else UnityEngine.InputSystem.InputActionRebindingExtensions.ApplyBindingOverride(action, i, path);
-                        break;
+                        if (nativeIdx < 0) nativeIdx = i;
+                    }
+                    if (nativeIdx >= 0)
+                    {
+                        if (addedIdx >= 0)
+                        {
+                            UnityEngine.InputSystem.InputActionSetupExtensions.ChangeBinding(action, addedIdx).Erase();
+                            if (addedIdx < nativeIdx) nativeIdx--;
+                        }
+                        if (path == null) UnityEngine.InputSystem.InputActionRebindingExtensions.RemoveBindingOverride(action, nativeIdx);
+                        else UnityEngine.InputSystem.InputActionRebindingExtensions.ApplyBindingOverride(action, nativeIdx, path);
+                    }
+                    else if (part == null)
+                    {
+                        // an action ULTRAKILL leaves without a keyboard binding (the two forced-fist punches are unbound by
+                        // default): manage a tagged runtime slot (groups=null so UK never saves it) that Reset/Sync can erase
+                        if (path == null)
+                        {
+                            if (addedIdx >= 0) UnityEngine.InputSystem.InputActionSetupExtensions.ChangeBinding(action, addedIdx).Erase();
+                        }
+                        else if (addedIdx >= 0)
+                        {
+                            UnityEngine.InputSystem.InputActionSetupExtensions.ChangeBinding(action, addedIdx).WithPath(path);
+                        }
+                        else
+                        {
+                            UnityEngine.InputSystem.InputActionSetupExtensions.AddBinding(action, new UnityEngine.InputSystem.InputBinding
+                            {
+                                path = path,
+                                name = AddedBindName
+                            });
+                        }
                     }
                 }
                 catch (Exception e) { Plugin.Log.LogWarning("bind " + kv.Key + ": " + e.Message); }
@@ -316,6 +451,7 @@ namespace UltraBridge
             ApplyBinds();
             foreach (var kv in PrefOverrides) ApplyPref(kv.Key, kv.Value);
             ApplyCheats();
+            ReapplyView();
             rankSent = -1;
             if (Net.Connected) SendSongs();
             MusicChanged();

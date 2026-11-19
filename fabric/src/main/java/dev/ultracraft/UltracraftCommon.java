@@ -109,7 +109,7 @@ public final class UltracraftCommon implements ModInitializer {
 			if (UkBosses.busy()) UkLink.send("BOSSCLEAR");
 			UkBosses.reset();
 			CyberGrind.reset();
-			ServerOps.reset();
+			ServerOps.reset(server);
 		});
 		ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
 			// a mob V1 threw breaks on landing, and a fall is an environment death: nobody is behind the damage source,

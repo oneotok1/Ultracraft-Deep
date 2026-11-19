@@ -1,5 +1,7 @@
 package dev.ultracraft;
 
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
@@ -27,8 +29,12 @@ public final class MobRules {
 	/** Every second: monsters that came with their chunk (saved before the setting went off) go too. */
 	static void sweep(ServerLevel level) {
 		if (UltracraftConfig.mcMobs) return;
+		// collected first: getAllEntities walks a level's entity map and copying-on-write only defers the removal,
+		// so discarding inside the loop can skip the entity after each one
+		List<Entity> doomed = new ArrayList<>();
 		for (Entity e : level.getAllEntities()) {
-			if (blocked(e)) e.discard();
+			if (blocked(e)) doomed.add(e);
 		}
+		doomed.forEach(Entity::discard);
 	}
 }

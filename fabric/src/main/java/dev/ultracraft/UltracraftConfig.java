@@ -59,8 +59,9 @@ public final class UltracraftConfig {
 	 * Operates independently of block damage settings.
 	 */
 	public static boolean blastFireOut = false;
-	/** V1's explosions reach ULTRAKILL as a fist hit (the Feedbacker), as the old version did: a blast can then
-	 *  kill an Idol the way a punch does. Off: they arrive as explosions, and an Idol falls only to a fist. */
+	/** V1's blasts and the Knuckleblaster's punch count as the Feedbacker, as the old version did: a blast can kill
+	 *  an Idol the way a punch does, and the red fist parries a mob's swing. Off: blasts arrive as explosions and
+	 *  only the blue fist parries. */
 	public static boolean nukesHitAsMelee = true;
 	/** How long ULTRAKILL's impact frames (hitstop) last, 0.1x to 3x. */
 	public static float impactFrames = 1f;
@@ -82,6 +83,9 @@ public final class UltracraftConfig {
 	public static final Map<String, String> ukPrefs = new TreeMap<>();
 	/** ULTRAKILL's controls rebound (UcKeybindsScreen): action -> GLFW key, or -1 - mouse button. */
 	public static final Map<String, Integer> ukBinds = new TreeMap<>();
+	/** Keys adopted from ULTRAKILL by the page's Sync button. Kept apart from ukBinds so that "which Minecraft
+	 *  controls must step aside" (reboundKeys) still means only the keys the player set here on purpose. */
+	public static final Map<String, Integer> syncedBinds = new TreeMap<>();
 	/** The ULTRAKILL song for fights: "off", "random", or a song of its soundtrack ("Levels/Act 1/Limbo/Versus.asset"). */
 	public static String fightMusic = "random";
 	/** Where ULTRAKILL is, when Ultracraft can't find it through Steam (empty: found by itself). */
@@ -223,27 +227,43 @@ public final class UltracraftConfig {
 		Path file = file();
 		Properties p = new Properties();
 		try {
+			String rawDir = null;
 			if (Files.exists(file)) {
 				try (Reader r = Files.newBufferedReader(file)) {
 					p.load(r);
+				}
+				// Properties.load eats single backslashes in a hand-written Windows path (C:\Games\ULTRAKILL),
+				// whereas save() writes forward slashes and Properties.store escapes ':' as '\:'. Keep the raw line
+				// only when it contains unescaped Windows path backslashes; otherwise let Properties unescape it.
+				for (String line : Files.readAllLines(file)) {
+					String t = line.strip();
+					if (t.startsWith("ultrakillDir=")) {
+						String raw = t.substring("ultrakillDir=".length()).strip();
+						if (isRawWindowsPath(raw)) rawDir = raw;
+						break;
+					}
 				}
 			}
 			boolean complete = true;
 			for (String key : KEYS) {
 				if (!p.containsKey(key)) complete = false;
 			}
-			v1Height = Integer.parseInt(p.getProperty("v1Height", Integer.toString(v1Height)).trim());
+			v1Height = i(p, "v1Height", v1Height);
 			autoV1 = bool(p, "autoV1", autoV1);
 			ukSpawns = bool(p, "ukSpawns", ukSpawns);
 			mcMobs = bool(p, "mcMobs", mcMobs);
 			sharpShop = bool(p, "sharpShop", sharpShop);
 			bosses = bool(p, "bosses", bosses);
-			bossMinutes = Integer.parseInt(p.getProperty("bossMinutes", Integer.toString(bossMinutes)).trim());
-			bossDifficulty = Math.max(0, Math.min(5, Integer.parseInt(p.getProperty("bossDifficulty", Integer.toString(bossDifficulty)).trim())));
-			traitChance = Math.max(0, Math.min(100, Integer.parseInt(p.getProperty("traitChance", Integer.toString(traitChance)).trim())));
-			bossWarnSeconds = Integer.parseInt(p.getProperty("bossWarnSeconds", Integer.toString(bossWarnSeconds)).trim());
+			bossMinutes = i(p, "bossMinutes", bossMinutes);
+			bossDifficulty = Math.max(0, Math.min(5, i(p, "bossDifficulty", bossDifficulty)));
+			traitChance = Math.max(0, Math.min(100, i(p, "traitChance", traitChance)));
+			bossWarnSeconds = i(p, "bossWarnSeconds", bossWarnSeconds);
 			String bi = p.getProperty("bossIntros", Integer.toString(bossIntros)).trim();
-			bossIntros = bi.equals("true") ? 1 : bi.equals("false") ? 0 : Math.max(0, Math.min(2, Integer.parseInt(bi)));
+			try {
+				bossIntros = bi.equals("true") ? 1 : bi.equals("false") ? 0 : Math.max(0, Math.min(2, Integer.parseInt(bi)));
+			} catch (RuntimeException e) {
+				logBad("bossIntros", bi, e);
+			}
 			bossArenas = bool(p, "bossArenas", bossArenas);
 			bossDeaths = bool(p, "bossDeaths", bossDeaths);
 			allGear = bool(p, "allGear", allGear);
@@ -251,15 +271,15 @@ public final class UltracraftConfig {
 			enemyBlockDamage = bool(p, "enemyBlockDamage", enemyBlockDamage);
 			blastFireOut = bool(p, "blastFireOut", blastFireOut);
 			nukesHitAsMelee = bool(p, "nukesHitAsMelee", nukesHitAsMelee);
-			impactFrames = Math.max(0.1f, Math.min(3f, Float.parseFloat(p.getProperty("impactFrames", Float.toString(impactFrames)).trim())));
+			impactFrames = Math.max(0.1f, Math.min(3f, f(p, "impactFrames", impactFrames)));
 			launchUltrakill = bool(p, "launchUltrakill", launchUltrakill);
 			opShop = bool(p, "opShop", opShop);
 			steveEnemies = bool(p, "steveEnemies", steveEnemies);
 			// (ukFps was a plain cap, 120 by default: ukFpsCap starts again at "match Minecraft")
-			ukFps = Integer.parseInt(p.getProperty("ukFpsCap", Integer.toString(ukFps)).trim());
+			ukFps = i(p, "ukFpsCap", ukFps);
 			if (ukFps != 0) ukFps = Math.max(30, Math.min(240, ukFps));
 			fightMusic = p.getProperty("fightMusic", fightMusic).trim();
-			ultrakillDir = p.getProperty("ultrakillDir", ultrakillDir).trim();
+			ultrakillDir = rawDir != null ? rawDir : p.getProperty("ultrakillDir", ultrakillDir).trim();
 			setupUltrakill = bool(p, "setupUltrakill", setupUltrakill);
 			teammateMarkers = bool(p, "teammateMarkers", teammateMarkers);
 			bossThemes = bool(p, "bossThemes", bossThemes);
@@ -285,14 +305,27 @@ public final class UltracraftConfig {
 			dmgOther = bool(p, "dmgOther", dmgOther);
 			lockStep = bool(p, "lockStep", lockStep);
 			lowLatency = bool(p, "lowLatency", lowLatency);
-			effects = Math.max(0, Math.min(2, Integer.parseInt(p.getProperty("effects", Integer.toString(effects)).trim())));
-			stainCap = Math.max(0, Math.min(BloodStains.MAX, Integer.parseInt(p.getProperty("stainCap", Integer.toString(stainCap)).trim())));
+			effects = Math.max(0, Math.min(2, i(p, "effects", effects)));
+			stainCap = Math.max(0, Math.min(BloodStains.MAX, i(p, "stainCap", stainCap)));
 			extraGore = bool(p, "extraGore", extraGore);
-			terrainRange = Math.max(64, Math.min(128, Integer.parseInt(p.getProperty("terrainRange", Integer.toString(terrainRange)).trim())));
+			terrainRange = Math.max(64, Math.min(128, i(p, "terrainRange", terrainRange)));
 			ukPrefs.clear();
 			for (String k : p.stringPropertyNames()) {
 				if (k.startsWith("uk.")) ukPrefs.put(k.substring(3), p.getProperty(k).trim());
-				if (k.startsWith("bind.")) ukBinds.put(k.substring(5), Integer.parseInt(p.getProperty(k).trim()));
+				if (k.startsWith("sync.")) {
+					try {
+						syncedBinds.put(k.substring(5), Integer.parseInt(p.getProperty(k).trim()));
+					} catch (RuntimeException e) {
+						logBad(k, p.getProperty(k), e);
+					}
+				}
+				if (k.startsWith("bind.")) {
+					try {
+						ukBinds.put(k.substring(5), Integer.parseInt(p.getProperty(k).trim()));
+					} catch (RuntimeException e) {
+						logBad(k, p.getProperty(k), e);
+					}
+				}
 				if (k.startsWith("cheat.")) cheats.put(k.substring(6), Boolean.parseBoolean(p.getProperty(k).trim()));
 				if (k.startsWith("dmg.")) dmgMobs.put(k.substring(4), Boolean.parseBoolean(p.getProperty(k).trim()));
 				if (k.startsWith("spawn.")) spawnBanned.put(k.substring(6), Boolean.parseBoolean(p.getProperty(k).trim()));
@@ -318,6 +351,43 @@ public final class UltracraftConfig {
 
 	private static boolean bool(Properties p, String key, boolean def) {
 		return Boolean.parseBoolean(p.getProperty(key, Boolean.toString(def)).trim());
+	}
+
+	/** One setting, its own default if the file has something that is not a number: a typo in one key must not throw
+	 * the whole load away (and leave every other setting at its default, to be written back over the file). */
+	private static int i(Properties p, String key, int def) {
+		try {
+			return Integer.parseInt(p.getProperty(key, Integer.toString(def)).trim());
+		} catch (RuntimeException e) {
+			logBad(key, p.getProperty(key), e);
+			return def;
+		}
+	}
+
+	private static float f(Properties p, String key, float def) {
+		try {
+			return Float.parseFloat(p.getProperty(key, Float.toString(def)).trim());
+		} catch (RuntimeException e) {
+			logBad(key, p.getProperty(key), e);
+			return def;
+		}
+	}
+
+	private static void logBad(String key, String value, RuntimeException e) {
+		System.err.println("[Ultracraft] config " + key + "=" + value + ": " + e);
+	}
+
+	/** True when a raw ultrakillDir line has unescaped Windows path separators rather than Properties.store escapes. */
+	private static boolean isRawWindowsPath(String raw) {
+		if (raw.length() >= 3 && raw.charAt(1) == ':' && raw.charAt(2) == '\\' && (raw.length() == 3 || raw.charAt(3) != '\\')) return true;
+		for (int k = 0; k < raw.length(); k++) {
+			if (raw.charAt(k) != '\\') continue;
+			if (k + 1 >= raw.length()) return true;
+			char next = raw.charAt(k + 1);
+			if (next == '\\') { k++; continue; }
+			if (next != ':' && next != '=' && next != '#' && next != '!' && next != ' ') return true;
+		}
+		return false;
 	}
 
 	/** Write the settings back (the settings screen, a shop's Sandbox page, a Cyber Grind run that went further). */
@@ -347,7 +417,8 @@ public final class UltracraftConfig {
 		p.setProperty("steveEnemies", Boolean.toString(steveEnemies));
 		p.setProperty("ukFpsCap", Integer.toString(ukFps));
 		p.setProperty("fightMusic", fightMusic);
-		p.setProperty("ultrakillDir", ultrakillDir);
+		// forward slashes: Properties.load would take a backslash as an escape and read the path back without them
+		p.setProperty("ultrakillDir", ultrakillDir.replace('\\', '/'));
 		p.setProperty("setupUltrakill", Boolean.toString(setupUltrakill));
 		p.setProperty("teammateMarkers", Boolean.toString(teammateMarkers));
 		p.setProperty("bossThemes", Boolean.toString(bossThemes));
@@ -390,6 +461,7 @@ public final class UltracraftConfig {
 		for (var e : bossSets.entrySet()) p.setProperty("bossSet." + e.getKey(), e.getValue());
 		for (var e : ukPrefs.entrySet()) p.setProperty("uk." + e.getKey(), e.getValue());
 		for (var e : ukBinds.entrySet()) p.setProperty("bind." + e.getKey(), Integer.toString(e.getValue()));
+		for (var e : syncedBinds.entrySet()) p.setProperty("sync." + e.getKey(), Integer.toString(e.getValue()));
 		try {
 			Path file = file();
 			Files.createDirectories(file.getParent());

@@ -15,6 +15,7 @@ namespace UltraBridge
     static class MobKnock
     {
         public static bool active;
+        public static bool scaleSimpleDamage;
         public static string source = "";
         static bool behind;
         static Vector3 point, forward;
@@ -40,7 +41,11 @@ namespace UltraBridge
             maxDistance = maxDist;
         }
 
-        public static void Clear() => active = false;
+        public static void Clear()
+        {
+            active = false;
+            scaleSimpleDamage = false;
+        }
 
         /// <summary>ULTRAKILL units per second, as LaunchFromPoint and Launch work it out for V1 standing at target.</summary>
         public static Vector3 Velocity(Vector3 target, float mass)
@@ -62,6 +67,14 @@ namespace UltraBridge
             Patch(h, typeof(Explosion), "Collide", nameof(Blast));
             Patch(h, typeof(PhysicalShockwave), "CheckCollision", nameof(Shockwave), nameof(ShockwaveHit));
             Patch(h, typeof(VirtueInsignia), "OnTriggerEnter", nameof(Pillar));
+            Patch(h, typeof(Coin), "ShootAtPlayer", nameof(EnemyCoin));
+            try
+            {
+                var sd = AccessTools.Method(typeof(EnemyIdentifier), nameof(EnemyIdentifier.SimpleDamage), new[] { typeof(float) });
+                if (sd != null) h.Patch(sd, prefix: new HarmonyMethod(typeof(MobKnock), nameof(SimpleHit)));
+                else Plugin.Log.LogWarning("mob knock: no EnemyIdentifier.SimpleDamage");
+            }
+            catch (Exception e) { Plugin.Log.LogWarning("mob knock SimpleDamage: " + e.Message); }
         }
 
         static void Patch(Harmony h, Type t, string method, string prefix, string postfix = null)
@@ -138,13 +151,27 @@ namespace UltraBridge
             if (t == null || t.isPlayer || t.enemyIdentifier == null || t.enemyIdentifier.GetComponent<McProxy>() == null) return;
             // the pillar's hit is an enemy's (the mob fights back against the Virtue)
             t.enemyIdentifier.hitter = "enemy";
+            scaleSimpleDamage = true;
             Behind(Vector3.zero, 200f, 5f);
             source = "pillar";
+        }
+
+        static void EnemyCoin() => scaleSimpleDamage = true;
+
+        /// <summary>VirtueInsignia.OnTriggerEnter and Coin.ShootAtPlayer hand SimpleDamage their raw player-scale damage
+        /// (30, or RoundToInt(7.5 * power)), unlike SwingCheck2 which divides by 10 for non-players. Scaling McProxy hits
+        /// by 0.1 matches ServerOps.damage's unit contract without touching real ULTRAKILL enemy infighting.</summary>
+        static void SimpleHit(EnemyIdentifier __instance, ref float __0)
+        {
+            if (!scaleSimpleDamage || __instance == null || __instance.GetComponent<McProxy>() == null) return;
+            __instance.hitter = "enemy";
+            __0 *= 0.1f;
         }
 
         static Exception Done(Exception __exception)
         {
             active = false;
+            scaleSimpleDamage = false;
             return __exception;
         }
     }

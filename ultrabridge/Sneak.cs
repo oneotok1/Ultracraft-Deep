@@ -30,6 +30,12 @@ namespace UltraBridge
         static void Postfix(NewMovement __instance) => Sneak.Shape(__instance);
     }
 
+    [HarmonyPatch(typeof(NewMovement), "StartSlide")]
+    static class SneakSlide
+    {
+        static void Prefix(NewMovement __instance) => Sneak.Unshape(__instance);
+    }
+
     [HarmonyPatch(typeof(NewMovement), "FixedUpdate")]
     static class Sneak
     {
@@ -165,6 +171,8 @@ namespace UltraBridge
         static NewMovement shapeOwner;
         /// <summary>This body's capsule is short because of the sneak key, and nobody else's edit is on it.</summary>
         static bool shaped;
+        static readonly AccessTools.FieldRef<NewMovement, Vector3> GroundCheckPos =
+            AccessTools.FieldRefAccess<NewMovement, Vector3>("groundCheckPos");
 
         /// <summary>Whether the sneak key has V1 down low. Minecraft keeps the crouched height in midair too, and
         /// so does this; a slide is the game's own shorter body and is left alone, and so is ground that forces a
@@ -183,6 +191,13 @@ namespace UltraBridge
         {
             var col = nm != null ? nm.playerCollider : null;
             if (col == null) { shaped = false; return; }
+            if (!nm.sliding && nm.standing && (nm.groundProperties == null || !nm.groundProperties.forceCrouch)
+                && Mathf.Abs(col.height - StandHeight) < 0.01f && nm.gc != null)
+            {
+                var wantGc = GroundCheckPos(nm);
+                if ((nm.gc.transform.localPosition - wantGc).sqrMagnitude > 0.0001f)
+                    nm.gc.SetLocalPosition(wantGc);
+            }
             // a slide has a height of its own (NewMovement.StartSlide) and the game takes it back up itself, so
             // this keeps its hands off: leaving the short body in place is the only way that check still runs
             if (nm.sliding || !Crouched(nm)) { shaped = false; return; }
@@ -213,8 +228,8 @@ namespace UltraBridge
             shaped = false;
             var col = nm != null ? nm.playerCollider : null;
             if (col == null || shapeOwner != nm) return;
-            col.height = StandHeight;
             col.center = standCenter;
+            if (!nm.sliding) col.height = StandHeight;
         }
 
         /// <summary>The sneak key alone, before the question of what is underfoot.</summary>

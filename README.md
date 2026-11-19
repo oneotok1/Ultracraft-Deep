@@ -164,9 +164,9 @@ When a column rises beneath you in the Cyber Grind, you are lifted smoothly onto
 
 Ultracraft was coded with **Claude** (Anthropic's AI) through Claude Code: the Fabric mod, the ULTRAKILL plugin, the tests and this guide were written by Claude, directed, played and tested by a person.
 
-All updates following the inherited 1.0.12 release were developed with **DeepSeek** (v4.1-flash/1017) and **GLM** (5.3/5.3-flash).
+All updates following the inherited 1.0.12 release were developed with **DeepSeek** (v4.1-flash/1017) and **Gemini 4**.
 
-The full Chinese localisation (this guide, the release notes and the in-game text) was translated with **Gemini-3.8 Flash** and proofread manually.
+The full Chinese localisation (this guide, the release notes and the in-game text) was initially translated with **Gemini-3.8 Flash** and proofread manually.
 
 ## Build from source
 

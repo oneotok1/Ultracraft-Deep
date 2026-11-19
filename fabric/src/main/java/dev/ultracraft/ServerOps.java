@@ -52,6 +52,9 @@ public final class ServerOps {
 		boolean neverHungry, infiniteP;
 		/** When an arena last told this player about itself (game time). */
 		long arenaNoticeAt;
+		/** ULTRAKILL's health of this player, as its last VITALS said (-1: not heard yet): a totem's judgement in
+		 * multiplayer is about the player taking the hit, not about the host's V1. */
+		int ukHp = -1, ukMax = -1;
 		/** The stand-ins of this player's ULTRAKILL's enemies, by that ULTRAKILL's id. */
 		final Map<Integer, UkEnemyEntity> enemies = new HashMap<>();
 	}
@@ -285,6 +288,12 @@ public final class ServerOps {
 		landSlammed();
 		landWhipped();
 		if (!RELEASED_WHIP.isEmpty()) RELEASED_WHIP.entrySet().removeIf(en -> ticks >= en.getValue() || en.getKey().isRemoved());
+		if (ticks % 20 == 0) {
+			pruneProjectiles(server);
+			// cracks whose block was not hit again heal on their own, and the client is told: nothing may keep a
+			// stage it was sent after the server has forgotten the blow
+			for (ServerLevel level : server.getAllLevels()) BlockDamage.heal(level);
+		}
 		if (ticks % 10 == 0) guard("boss party", () -> BossParty.tick(server));
 		guard("cyber grind heals", CyberGrind::flushHeals);
 		guard("duels", () -> Duels.tick(server));
@@ -325,19 +334,31 @@ public final class ServerOps {
 	static void left(ServerPlayer sp) {
 		State s = STATES.remove(sp.getUUID());
 		if (s != null) for (UkEnemyEntity e : s.enemies.values()) e.discard();
+		V1Damage.left(sp);
 		Totems.reset(sp);
 		Armour.reset(sp);
 		NightVision.reset(sp);
+		UkSpawns.left(sp);
 		UkBosses.stop(sp, "they left");
 		CyberGrind.runnerLeft(sp);
 		UcNet.setServerV1(sp.level().getServer(), sp.getUUID(), false);
 	}
 
 	/** The world closed. */
-	static void reset() {
+	static void reset(MinecraftServer server) {
 		STATES.clear();
 		FLUNG.clear();
 		SLAMMED.clear();
+		WHIPPED.clear();
+		RELEASED_WHIP.clear();
+		HELD.clear();
+		PARRIED.clear();
+		justJoined.clear();
+		// the world is gone, and with it every entity these tables were about: left to the next world, their keys
+		// would point at nothing (and a held projectile keeps its noGravity and velocity in HELD alone)
+		BlockDamage.reset(server);
+		V1Damage.reset();
+		UkSpawns.reset();
 		NightVision.clear();
 		UcNet.clearServer();
 		Duels.reset();
@@ -362,6 +383,20 @@ public final class ServerOps {
 		int space = msg.indexOf(' ');
 		String cmd = space < 0 ? msg : msg.substring(0, space);
 		String rest = space < 0 ? "" : msg.substring(space + 1);
+		// The hot ones come before the split: UKE arrives every other tick and V1STATE/FX every tick, and none of
+		// them reads the argument array, so splitting them would only make garbage for the collector.
+		if (cmd.equals("UKE")) {
+			UltracraftCommon.updateUkEnemies(sp, rest);
+			return;
+		}
+		if (cmd.equals("V1STATE") || cmd.equals("FX")) {
+			// how this V1 stands and what its game spawned: for every other player near enough to see it
+			String out = (cmd.equals("FX") ? "RFX " : "RV1 ") + sp.getId() + " " + rest;
+			for (ServerPlayer o : sp.level().getServer().getPlayerList().getPlayers()) {
+				if (o != sp && o.level() == sp.level() && o.distanceToSqr(sp) < 160 * 160) UcNet.send(o, out);
+			}
+			return;
+		}
 		String[] a = msg.split(" ");
 		ServerLevel level = sp.level();
 		MinecraftServer server = level.getServer();
@@ -381,6 +416,8 @@ public final class ServerOps {
 					UkProgress.get(sp).send();
 					CyberGrind.sendState(sp);
 				} else {
+					sp.gameMode.getGameModeForPlayer().updatePlayerAbilities(sp.getAbilities());
+					sp.onUpdateAbilities();
 					CyberGrind.stopIfRunner(sp, "back to Steve");
 					UkBosses.stop(sp, "V1 is gone");
 					State s = state(sp);
@@ -403,7 +440,7 @@ public final class ServerOps {
 				if (a[1].equals("ultracraft.never-hungry")) st.neverHungry = on;
 				else if (a[1].equals("ultracraft.infinite-p")) st.infiniteP = on;
 			}
-			case "NOSPAWN" -> UkSpawns.missing(rest.trim());
+			case "NOSPAWN" -> UkSpawns.missing(sp, rest.trim());
 			case "TOTEMUSE" -> Totems.use(sp);
 			case "STYLE" -> StyleRewards.rank(sp, Integer.parseInt(rest.trim()));
 			case "SHOP" -> state(sp).shopTouch = rest.trim().equals("1");
@@ -430,6 +467,9 @@ public final class ServerOps {
 				int hp = Integer.parseInt(a[1]), max = Integer.parseInt(a[2]);
 				boolean dead = a[3].equals("1"), carried = a[5].equals("1");
 				double moved = Double.parseDouble(a[4]);
+				State st = state(sp);
+				st.ukHp = hp;
+				st.ukMax = max;
 				if (!dead && max > 0 && !sp.isDeadOrDying()) {
 					float h = Mth.clamp(hp * sp.getMaxHealth() / max, 1f, sp.getMaxHealth());
 					if (Math.abs(sp.getHealth() - h) > 0.01f) sp.setHealth(h);
@@ -449,7 +489,6 @@ public final class ServerOps {
 				sp.setAbsorptionAmount(Math.max(0f, Float.parseFloat(rest.trim())));
 				state(sp).sentAbsorb = Mth.floor(sp.getAbsorptionAmount());
 			}
-			case "UKE" -> UltracraftCommon.updateUkEnemies(sp, rest);
 			case "UKDIE" -> {
 				// UKDIE id: that enemy died (its puppets in the other players' ULTRAKILLs die with it)
 				UkEnemyEntity e = state(sp).enemies.get(Integer.parseInt(rest.trim()));
@@ -631,17 +670,10 @@ public final class ServerOps {
 				p.add(Integer.parseInt(a[1].trim()));
 				p.sendMoney();
 			}
-			case "V1STATE", "FX" -> {
-				// how this V1 stands and what its game spawned: for every other player near enough to see it
-				String out = (cmd.equals("FX") ? "RFX " : "RV1 ") + sp.getId() + " " + rest;
-				for (ServerPlayer o : server.getPlayerList().getPlayers()) {
-					if (o != sp && o.level() == sp.level() && o.distanceToSqr(sp) < 160 * 160) UcNet.send(o, out);
-				}
-			}
 			case "GEARADD" -> {
 				String gear = rest.trim();
 				UkProgress.get(sp).addGear(gear);
-				sp.sendSystemMessage(Component.translatable("[Ultracraft] Bought: %s", GearNames.of(gear)).withStyle(net.minecraft.ChatFormatting.GOLD));
+				sp.sendSystemMessage(Component.translatable("[Ultracraft] Bought: %s", GearNames.text(gear)).withStyle(net.minecraft.ChatFormatting.GOLD));
 			}
 			case "EQUIP" -> {
 				if (a.length >= 3) UkProgress.get(sp).setEquip(a[1], Integer.parseInt(a[2].trim()));
@@ -796,10 +828,24 @@ public final class ServerOps {
 	/** Projectiles V1 parried: the extra damage they do to what they hit. */
 	private static final Map<Integer, Float> PARRIED = new HashMap<>();
 
+	/** A projectile that is gone takes its entry with it: nothing resolves the id again, and Minecraft reuses ids.
+	 * Once every 20 ticks, checking each id against every loaded level's entities. */
+	private static void pruneProjectiles(MinecraftServer server) {
+		if (HELD.isEmpty() && PARRIED.isEmpty()) return;
+		HELD.keySet().removeIf(id -> !aliveIn(server, id));
+		PARRIED.keySet().removeIf(id -> !aliveIn(server, id));
+	}
+
+	private static boolean aliveIn(MinecraftServer server, int id) {
+		for (ServerLevel sl : server.getAllLevels()) {
+			if (sl.getEntity(id) instanceof Projectile pr && pr.isAlive()) return true;
+		}
+		return false;
+	}
+
 	private static void release(Projectile pr) {
 		Held h = HELD.remove(pr.getId());
 		if (h != null) pr.setNoGravity(h.noGravity);
-		if (HELD.size() > 256) HELD.clear();
 	}
 
 	/** PARRY id dx dy dz: parried with the Feedbacker: the projectile is V1's now and flies back where V1 aimed. */
@@ -842,7 +888,6 @@ public final class ServerOps {
 	/** From ProjectileMixin, after any projectile hit something: a parried one hurts it a parry's worth more. */
 	public static void parriedHit(Projectile pr, HitResult hit) {
 		Float bonus = PARRIED.remove(pr.getId());
-		if (PARRIED.size() > 256) PARRIED.clear();
 		if (bonus == null || !(hit instanceof EntityHitResult eh) || !(eh.getEntity() instanceof LivingEntity le) || UcNet.isV1(le) || !le.isAlive()) return;
 		if (!MobDamageRules.touchable(le)) return;
 		if (!(pr.level() instanceof ServerLevel sl)) return;
