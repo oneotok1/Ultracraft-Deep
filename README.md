@@ -158,13 +158,11 @@ The terminal's **Upgrades** page offers several upgrade paths bought with P and 
 
 **Co-op**: anyone can join a run already going: **Join** on any shop's Cyber Grind page, or `/uc grind join`. The waves grow with every V1 fighting them. Go down and a teammate can bring you back (or you're up again when the wave is cleared); with everyone down the run is over and you all go back where you started, alive. Leave on a shop (or `/uc grind leave`) takes just you out, and if the player who started it leaves, the next one carries the run on.
 
-When a column rises beneath you in the Cyber Grind, you are lifted smoothly onto it, with collision checks running continuously even while columns stand still.
-
 ## Made with AI
 
 Ultracraft was coded with **Claude** (Anthropic's AI) through Claude Code: the Fabric mod, the ULTRAKILL plugin, the tests and this guide were written by Claude, directed, played and tested by a person.
 
-All updates following the inherited 1.0.12 release were developed with **DeepSeek** (v4.1-flash/1017) and **Gemini 4**.
+All updates following the inherited 1.0.12 release were developed with these models brought in along the way: **DeepSeek** (v4.1-flash/1017), **GLM** (5.3/5.3-flash) and **Gemini 4**.
 
 The full Chinese localisation (this guide, the release notes and the in-game text) was initially translated with **Gemini-3.8 Flash** and proofread manually.
 
